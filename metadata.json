@@ -1,0 +1,6 @@
+{
+  "name": "APOCAL STUDIO",
+  "description": "Studio kreatif AI mobile-first berbahasa Indonesia untuk produksi konten, storyboard, suara narasi, editor video, dan pembuat klip viral otomatis.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

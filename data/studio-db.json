@@ -1,0 +1,66 @@
+{
+  "references": [
+    {
+      "id": "ref_maya_karakter",
+      "name": "Maya — Presenter Studio",
+      "category": "karakter",
+      "description": "Perempuan Indonesia muda mengenakan jaket linen zaitun dan kaus krem di studio cahaya alami.",
+      "consistencyNotes": "Pertahankan warna jaket zaitun, ekspresi ramah, rambut sebahu bergelombang, dan pencahayaan hangat.",
+      "tags": [
+        "maya",
+        "presenter",
+        "karakter",
+        "ramah",
+        "studio",
+        "edukasi"
+      ],
+      "imageUrl": "/src/assets/images/ref_character_maya_1796001770100.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    },
+    {
+      "id": "ref_kopi_jakarta",
+      "name": "Kafe Pagi Jakarta",
+      "category": "lokasi",
+      "description": "Barista menyeduh kopi pour-over di meja kayu jati dekat jendela saat hujan pagi di Jakarta.",
+      "consistencyNotes": "Pertahankan nuansa kayu hangat, uap kopi, tetesan hujan di kaca, dan gaya dokumenter 35mm.",
+      "tags": [
+        "kopi",
+        "barista",
+        "jakarta",
+        "hujan",
+        "kafe",
+        "pagi"
+      ],
+      "imageUrl": "/src/assets/images/preset_coffee_jakarta_1796001770380.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    },
+    {
+      "id": "ref_produk_serum",
+      "name": "Serum Botani Amber",
+      "category": "produk",
+      "description": "Botol kaca serum amber dengan pipet hitam di atas batu travertine pucat dan daun hijau segar.",
+      "consistencyNotes": "Jaga bentuk botol amber tanpa label teks, bayangan jendela lembut, dan aksen daun alami.",
+      "tags": [
+        "produk",
+        "skincare",
+        "serum",
+        "botol",
+        "alami",
+        "iklan"
+      ],
+      "imageUrl": "/src/assets/images/ref_product_skincare_1796001770034.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    }
+  ],
+  "projects": [],
+  "jobs": [],
+  "downloads": [],
+  "costGuard": {
+    "allowPaidModels": false,
+    "dailyFreeCallsLimit": 120,
+    "dailyFreeCallsUsed": 0,
+    "maxUploadMb": 150,
+    "lastResetDate": "2026-11-30",
+    "geminiKeyConfigured": true
+  }
+}
