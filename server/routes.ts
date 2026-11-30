@@ -7,15 +7,21 @@ import type {
   AspectRatioOption,
   ClipCandidate,
   CreativeProject,
+  PhotoToolMode,
+  ProviderSelectionMode,
   ReferenceCategory,
   StoryboardScene,
+  StudioTarget,
+  StudioTaskType,
   SubtitleCue,
   UploadedVideoInfo,
   ViralAnalysis,
 } from '../src/shared/types.ts';
 import {
+  buildModelCatalog,
   clampClipWindow,
   cuesToSrt,
+  directSmartAI,
   matchReferencesForPrompt,
   rankClipCandidates,
 } from '../src/shared/studioLogic.ts';
@@ -31,7 +37,7 @@ import {
   reviseCreativePlan,
   transcribeAudioFile,
 } from './geminiClient.ts';
-import { cancelJob, createJob, isJobCancelled, updateJob } from './jobs.ts';
+import { cancelJob, createJob, isJobCancelled, markJobQueuedForRetry, updateJob } from './jobs.ts';
 import {
   analyzeAudioLoudness,
   createDemoSampleVideo,
@@ -41,10 +47,31 @@ import {
   renderMultiSceneVideo,
   renderViralClip,
 } from './mediaEngine.ts';
+import { inspectBufferSignature, validateUploadedMedia } from './mediaValidation.ts';
+import {
+  claimInitialOwnerPasscode,
+  clearSessionCookie,
+  extractTokenFromRequest,
+  isAuthConfigured,
+  isEnvPasscodeConfigured,
+  issueSessionToken,
+  rateLimit,
+  requireAuth,
+  requireOriginAndCsrf,
+  revokeSessionToken,
+  setSessionCookie,
+  verifyOwnerPasscode,
+  verifySessionToken,
+} from './security.ts';
 import {
   MEDIA_FOLDERS,
+  addPhotoGalleryItem,
   addReference,
   buildCapabilitiesMatrix,
+  buildCreditLedgerState,
+  defaultStorage,
+  deleteDownloadAsset,
+  deletePhotoGalleryItem,
   deleteProject,
   formatBytes,
   loadDb,
@@ -81,6 +108,10 @@ const ALLOWED_IMAGE_MIMES = new Set([
   'image/webp',
 ]);
 
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 150 * 1024 * 1024;
+
 const uploadStorage = multer.diskStorage({
   destination: (_req, file, cb) => {
     if (ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
@@ -97,31 +128,149 @@ const uploadStorage = multer.diskStorage({
 
 const upload = multer({
   storage: uploadStorage,
-  limits: { fileSize: 150 * 1024 * 1024 },
+  limits: { fileSize: MAX_VIDEO_BYTES, files: 1 },
 });
+
+function validateClipRangeAgainstProbe(
+  rawStart: unknown,
+  rawEnd: unknown,
+  realDurationSec: number
+): { startSec: number; endSec: number; durationSec: number } {
+  const start = Number(rawStart);
+  const end = Number(rawEnd);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    throw new Error('Rentang waktu klip (startSec/endSec) harus berupa angka yang valid.');
+  }
+  if (start < 0 || end <= start) {
+    throw new Error('Waktu mulai tidak boleh negatif dan waktu selesai harus lebih besar dari waktu mulai.');
+  }
+  if (start >= realDurationSec - 0.4) {
+    throw new Error(
+      `Waktu mulai klip (${start.toFixed(1)}s) melewati durasi asli video (${realDurationSec.toFixed(1)}s).`
+    );
+  }
+  return clampClipWindow(start, end, realDurationSec);
+}
 
 export function createApiRouter(): express.Router {
   const router = express.Router();
 
+  // CSRF & Origin validation on all state-changing API operations
+  router.use(requireOriginAndCsrf);
+
+  // Public minimal health & authentication endpoints
   router.get('/health', (_req, res) => {
-    const db = loadDb();
     res.json({
       ok: true,
-      geminiKeyConfigured: db.costGuard.geminiKeyConfigured,
-      allowPaidModels: db.costGuard.allowPaidModels,
+      authConfigured: isAuthConfigured(),
     });
   });
 
-  router.get('/studio/bootstrap', (_req, res) => {
+  router.get('/auth/status', (req, res) => {
     const db = loadDb();
+    const configured = isAuthConfigured(db);
+    const token = extractTokenFromRequest(req);
+    const session = configured ? verifySessionToken(token) : null;
+    res.json({
+      authenticated: Boolean(session),
+      configured,
+      requiresSetup: !configured,
+      envPasscodeConfigured: isEnvPasscodeConfigured(),
+    });
+  });
+
+  router.post('/auth/setup', rateLimit('auth', 15, 60_000), async (req, res) => {
+    const passcode = String(req.body?.passcode || '');
+    try {
+      await claimInitialOwnerPasscode(passcode);
+      const { token, expiresAt } = issueSessionToken();
+      setSessionCookie(req, res, token);
+      res.json({
+        authenticated: true,
+        configured: true,
+        token,
+        expiresAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengatur kode sandi pemilik.';
+      const status = msg.includes('sudah dikonfigurasi') ? 403 : 400;
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  router.post('/auth/login', rateLimit('auth', 15, 60_000), (req, res) => {
+    const db = loadDb();
+    if (!isAuthConfigured(db)) {
+      res.status(400).json({
+        error: 'Kode sandi pemilik belum diatur. Selesaikan pengaturan awal terlebih dahulu.',
+        requiresSetup: true,
+      });
+      return;
+    }
+
+    const passcode = String(req.body?.passcode || '');
+    if (!verifyOwnerPasscode(passcode, db)) {
+      res.status(401).json({ error: 'Kode sandi salah.' });
+      return;
+    }
+
+    const { token, expiresAt } = issueSessionToken();
+    setSessionCookie(req, res, token);
+    res.json({
+      authenticated: true,
+      configured: true,
+      token,
+      expiresAt,
+    });
+  });
+
+  router.post('/auth/logout', (req, res) => {
+    const token = extractTokenFromRequest(req);
+    revokeSessionToken(token);
+    clearSessionCookie(req, res);
+    res.json({ authenticated: false });
+  });
+
+  // Protect ALL remaining API endpoints for single-user studio owner access
+  router.use(requireAuth);
+
+  router.get('/studio/bootstrap', rateLimit('general', 180, 60_000), (_req, res) => {
+    const db = loadDb();
+    const creditLedger = buildCreditLedgerState(db);
     res.json({
       references: db.references,
       projects: db.projects,
       jobs: db.jobs,
       downloads: db.downloads,
+      photoGallery: db.photoGallery ?? [],
       costGuard: db.costGuard,
+      creditLedger,
       capabilities: buildCapabilitiesMatrix(db.costGuard),
+      modelCatalog: buildModelCatalog(db.costGuard, creditLedger),
+      recovery: defaultStorage.getRecoveryStatus(),
+      envPasscodeConfigured: isEnvPasscodeConfigured(),
     });
+  });
+
+  // Smart AI Director pre-execution routing & credit estimate
+  router.post('/director/plan-route', rateLimit('general', 120, 60_000), (req, res) => {
+    const studio = (req.body?.studio || 'photo') as StudioTarget;
+    const task = (req.body?.task || 'creative-direction') as StudioTaskType;
+    const prompt = String(req.body?.prompt || '');
+    const selectionMode = (req.body?.selectionMode === 'manual' ? 'manual' : 'smart') as ProviderSelectionMode;
+    const manualModelId = req.body?.manualModelId ? String(req.body.manualModelId) : undefined;
+    const db = loadDb();
+    const creditLedger = buildCreditLedgerState(db);
+    const plan = directSmartAI({
+      studio,
+      task,
+      prompt,
+      selectionMode,
+      manualModelId,
+      costGuard: db.costGuard,
+      creditLedger,
+    });
+    res.json({ plan, creditLedger });
   });
 
   router.get('/media/:folder/:filename', (req, res) => {
@@ -138,9 +287,9 @@ export function createApiRouter(): express.Router {
   });
 
   // Central AI Assistant
-  router.post('/assistant/chat', async (req, res) => {
+  router.post('/assistant/chat', rateLimit('ai', 25, 60_000), async (req, res) => {
     const message = String(req.body?.message || '').trim();
-    const activeTab = String(req.body?.activeTab || 'creative');
+    const activeTab = String(req.body?.activeTab || 'photo');
     if (!message) {
       res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
       return;
@@ -154,7 +303,7 @@ export function createApiRouter(): express.Router {
   });
 
   // Creative Director & Storyboard Generator
-  router.post('/creative/plan', async (req, res) => {
+  router.post('/creative/plan', rateLimit('ai', 25, 60_000), async (req, res) => {
     const prompt = String(req.body?.prompt || '').trim();
     const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
     const sceneCount = Math.max(2, Math.min(6, Number(req.body?.sceneCount) || 4));
@@ -198,7 +347,7 @@ export function createApiRouter(): express.Router {
   });
 
   // Prompt Enhancement (Free Gemini 4 Hydrogen)
-  router.post('/creative/enhance-prompt', async (req, res) => {
+  router.post('/creative/enhance-prompt', rateLimit('ai', 25, 60_000), async (req, res) => {
     const prompt = String(req.body?.prompt || '').trim();
     if (!prompt) {
       res.status(400).json({ error: 'Tuliskan ide awal terlebih dahulu agar bisa diperjelas.' });
@@ -214,7 +363,7 @@ export function createApiRouter(): express.Router {
   });
 
   // Smart Storyboard Revision (preserves user-assigned scene images)
-  router.post('/creative/revise-plan', async (req, res) => {
+  router.post('/creative/revise-plan', rateLimit('ai', 25, 60_000), async (req, res) => {
     const plan = req.body?.plan as Parameters<typeof reviseCreativePlan>[0]['plan'] | undefined;
     const instruction = String(req.body?.instruction || '').trim();
     if (!plan?.scenes?.length || !instruction) {
@@ -250,24 +399,38 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  // Per-Scene Image Upload (JPG, PNG, WebP)
-  router.post('/creative/upload-scene-image', upload.single('image'), (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: 'Pilih berkas foto (JPG, PNG, atau WebP) terlebih dahulu.' });
-      return;
+  // Per-Scene Image Upload (JPG, PNG, WebP) with magic-byte + FFprobe check
+  router.post(
+    '/creative/upload-scene-image',
+    rateLimit('upload', 20, 60_000),
+    upload.single('image'),
+    async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Pilih berkas foto (JPG, PNG, atau WebP) terlebih dahulu.' });
+        return;
+      }
+      try {
+        await validateUploadedMedia({
+          filePath: req.file.path,
+          originalName: req.file.originalname,
+          declaredMime: req.file.mimetype,
+          allowedMimes: ALLOWED_IMAGE_MIMES,
+          kind: 'image',
+          maxBytes: MAX_IMAGE_BYTES,
+        });
+        const filename = path.basename(req.file.path);
+        const imageUrl = `/api/media/references/${filename}`;
+        res.json({ imageUrl, filename, originalName: req.file.originalname });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Format foto tidak valid atau rusak.',
+        });
+      }
     }
-    if (!ALLOWED_IMAGE_MIMES.has(req.file.mimetype)) {
-      fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: 'Format foto tidak didukung. Gunakan JPG, PNG, atau WebP.' });
-      return;
-    }
-    const filename = path.basename(req.file.path);
-    const imageUrl = `/api/media/references/${filename}`;
-    res.json({ imageUrl, filename, originalName: req.file.originalname });
-  });
+  );
 
   // Voice & Narration TTS
-  router.post('/creative/voice', async (req, res) => {
+  router.post('/creative/voice', rateLimit('ai', 25, 60_000), async (req, res) => {
     const text = String(req.body?.text || '').trim();
     const voiceName = (req.body?.voiceName || 'Kore') as 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
     const style = String(req.body?.style || 'Hangat dan jelas');
@@ -322,65 +485,89 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  // Speech Recognition (Audio/Video file upload -> Transcript)
-  router.post('/creative/transcribe', upload.single('file'), async (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: 'Unggah berkas audio atau video terlebih dahulu.' });
-      return;
-    }
-
-    const mime = req.file.mimetype;
-    if (!ALLOWED_AUDIO_MIMES.has(mime) && !ALLOWED_VIDEO_MIMES.has(mime)) {
-      fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: 'Format berkas tidak didukung. Gunakan MP3, WAV, WebM, atau MP4.' });
-      return;
-    }
-
-    const { job } = createJob({
-      title: `Transkrip: ${req.file.originalname}`,
-      type: 'transcribe',
-      capabilityStatus: 'WORKING',
-      detail: 'Mengekstrak audio dan membuat transkrip...',
-    });
-
-    let tempMp3: string | null = null;
-    try {
-      let targetPath = req.file.path;
-      let targetMime = mime;
-      if (ALLOWED_VIDEO_MIMES.has(mime)) {
-        tempMp3 = path.join(MEDIA_FOLDERS.temp, `tr_${Date.now()}.mp3`);
-        const ok = await extractAudioForTranscription(req.file.path, tempMp3);
-        if (!ok) {
-          throw new Error('Video ini tidak memiliki trek audio yang dapat ditranskripsi.');
-        }
-        targetPath = tempMp3;
-        targetMime = 'audio/mp3';
+  // Speech Recognition (Audio/Video file upload -> Transcript) with magic-byte + FFprobe check
+  router.post(
+    '/creative/transcribe',
+    rateLimit('ai', 20, 60_000),
+    upload.single('file'),
+    async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Unggah berkas audio atau video terlebih dahulu.' });
+        return;
       }
 
-      const { transcript, modelUsed } = await transcribeAudioFile({
-        filePath: targetPath,
-        mimeType: targetMime,
+      const mime = req.file.mimetype;
+      const isVideo = ALLOWED_VIDEO_MIMES.has(mime);
+      const isAudio = ALLOWED_AUDIO_MIMES.has(mime);
+      if (!isVideo && !isAudio) {
+        fs.rmSync(req.file.path, { force: true });
+        res.status(400).json({ error: 'Format berkas tidak didukung. Gunakan MP3, WAV, WebM, atau MP4.' });
+        return;
+      }
+
+      try {
+        await validateUploadedMedia({
+          filePath: req.file.path,
+          originalName: req.file.originalname,
+          declaredMime: mime,
+          allowedMimes: isVideo ? ALLOWED_VIDEO_MIMES : ALLOWED_AUDIO_MIMES,
+          kind: isVideo ? 'video' : 'audio',
+          maxBytes: isVideo ? MAX_VIDEO_BYTES : MAX_AUDIO_BYTES,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Berkas audio/video tidak valid.',
+        });
+        return;
+      }
+
+      const { job, signal } = createJob({
+        title: `Transkrip: ${req.file.originalname}`,
+        type: 'transcribe',
+        capabilityStatus: 'WORKING',
+        detail: 'Mengekstrak audio dan membuat transkrip...',
       });
 
-      updateJob(job.id, {
-        status: 'completed',
-        progress: 100,
-        detail: 'Transkrip selesai dibuat.',
-      });
+      let tempMp3: string | null = null;
+      try {
+        let targetPath = req.file.path;
+        let targetMime = mime;
+        if (isVideo) {
+          tempMp3 = path.join(MEDIA_FOLDERS.temp, `tr_${Date.now()}.mp3`);
+          const ok = await extractAudioForTranscription(req.file.path, tempMp3, signal);
+          if (!ok) {
+            throw new Error('Video ini tidak memiliki trek audio yang dapat ditranskripsi.');
+          }
+          targetPath = tempMp3;
+          targetMime = 'audio/mp3';
+        }
 
-      const dbNow = loadDb();
-      res.json({ transcript, modelUsed, costGuard: dbNow.costGuard });
-    } catch (err) {
-      const msg = formatGeminiError(err);
-      updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      res.status(400).json({ error: msg });
-    } finally {
-      if (tempMp3) fs.rmSync(tempMp3, { force: true });
+        const { transcript, modelUsed } = await transcribeAudioFile({
+          filePath: targetPath,
+          mimeType: targetMime,
+        });
+
+        updateJob(job.id, {
+          status: 'completed',
+          progress: 100,
+          detail: 'Transkrip selesai dibuat.',
+        });
+
+        const dbNow = loadDb();
+        res.json({ transcript, modelUsed, costGuard: dbNow.costGuard });
+      } catch (err) {
+        const msg = formatGeminiError(err);
+        updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
+        res.status(400).json({ error: msg });
+      } finally {
+        fs.rmSync(req.file.path, { force: true });
+        if (tempMp3) fs.rmSync(tempMp3, { force: true });
+      }
     }
-  });
+  );
 
   // Render Multi-Scene / Image-to-Video MP4 using local FFmpeg (Ken Burns on still images)
-  router.post('/creative/render-video', async (req, res) => {
+  router.post('/creative/render-video', rateLimit('render', 12, 60_000), async (req, res) => {
     const scenes = (req.body?.scenes || []) as StoryboardScene[];
     const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
     const voiceAudioUrl = req.body?.voiceAudioUrl ? String(req.body.voiceAudioUrl) : undefined;
@@ -392,12 +579,15 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const { job } = createJob({
+    const { job, signal } = createJob({
       title: `Render Video Ken Burns: ${title}`,
       type: 'render-video',
       capabilityStatus: 'WORKING',
       detail: 'Merender video MP4 multi-adegan dengan FFmpeg...',
     });
+
+    const filename = `apocal_video_${Date.now()}.mp4`;
+    const outPath = path.join(MEDIA_FOLDERS.exports, filename);
 
     try {
       let voicePath: string | undefined;
@@ -411,21 +601,19 @@ export function createApiRouter(): express.Router {
         }
       }
 
-      const filename = `apocal_video_${Date.now()}.mp4`;
-      const outPath = path.join(MEDIA_FOLDERS.exports, filename);
-
       const probe = await renderMultiSceneVideo({
         scenes: scenes.slice(0, 8),
         aspectRatio,
         voiceAudioPath: voicePath,
         includeAmbientMusic,
         outputPath: outPath,
+        signal,
         onProgress: (percent, detail) => {
           updateJob(job.id, { progress: percent, detail });
         },
       });
 
-      if (isJobCancelled(job.id)) {
+      if (isJobCancelled(job.id) || signal.aborted) {
         fs.rmSync(outPath, { force: true });
         res.status(409).json({ error: 'Proses render dibatalkan.' });
         return;
@@ -451,88 +639,125 @@ export function createApiRouter(): express.Router {
 
       res.json({ videoUrl, asset, probe, jobId: job.id });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal merender video.';
-      updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      res.status(500).json({ error: msg });
+      fs.rmSync(outPath, { force: true });
+      const msg = signal.aborted
+        ? 'Proses render dibatalkan oleh pengguna.'
+        : err instanceof Error
+        ? err.message
+        : 'Gagal merender video.';
+      updateJob(job.id, {
+        status: signal.aborted ? 'cancelled' : 'failed',
+        progress: 100,
+        error: msg,
+        detail: msg,
+      });
+      res.status(signal.aborted ? 409 : 500).json({ error: msg });
     }
   });
 
   // Basic Video Editor (Trim + Reframe + Text Overlay using local FFmpeg)
-  router.post('/creative/edit-video', upload.single('video'), async (req, res) => {
-    const sourceUrl = req.body?.videoUrl ? String(req.body.videoUrl).trim() : '';
-    const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
-    const titleOverlay = req.body?.titleOverlay ? String(req.body.titleOverlay).trim() : '';
-    const reqStart = Number(req.body?.startSec) || 0;
-    const reqEnd = Number(req.body?.endSec) || 10;
+  router.post(
+    '/creative/edit-video',
+    rateLimit('render', 12, 60_000),
+    upload.single('video'),
+    async (req, res) => {
+      const sourceUrl = req.body?.videoUrl ? String(req.body.videoUrl).trim() : '';
+      const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
+      const titleOverlay = req.body?.titleOverlay ? String(req.body.titleOverlay).trim() : '';
+      const reqStart = Number(req.body?.startSec ?? 0);
+      const reqEnd = Number(req.body?.endSec ?? 10);
 
-    let inputPath: string | null = null;
-    if (req.file) {
-      if (!ALLOWED_VIDEO_MIMES.has(req.file.mimetype)) {
-        fs.rmSync(req.file.path, { force: true });
-        res.status(400).json({ error: 'Format video harus MP4, WebM, MOV, atau MKV.' });
+      let inputPath: string | null = null;
+      if (req.file) {
+        try {
+          await validateUploadedMedia({
+            filePath: req.file.path,
+            originalName: req.file.originalname,
+            declaredMime: req.file.mimetype,
+            allowedMimes: ALLOWED_VIDEO_MIMES,
+            kind: 'video',
+            maxBytes: MAX_VIDEO_BYTES,
+          });
+          inputPath = req.file.path;
+        } catch (err) {
+          res.status(400).json({
+            error: err instanceof Error ? err.message : 'Format video tidak valid.',
+          });
+          return;
+        }
+      } else if (sourceUrl) {
+        inputPath = resolveAssetOrMediaPath(sourceUrl);
+      }
+
+      if (!inputPath || !fs.existsSync(inputPath)) {
+        res.status(400).json({ error: 'Pilih video sumber atau unggah berkas video untuk disunting.' });
         return;
       }
-      inputPath = req.file.path;
-    } else if (sourceUrl) {
-      inputPath = resolveAssetOrMediaPath(sourceUrl);
-    }
 
-    if (!inputPath || !fs.existsSync(inputPath)) {
-      res.status(400).json({ error: 'Pilih video sumber atau unggah berkas video untuk disunting.' });
-      return;
-    }
+      const { job, signal } = createJob({
+        title: `Editor Video: ${titleOverlay || path.basename(inputPath)}`,
+        type: 'video-edit',
+        capabilityStatus: 'WORKING',
+        detail: 'Memotong dan menyunting video dengan FFmpeg...',
+      });
 
-    const { job } = createJob({
-      title: `Editor Video: ${titleOverlay || path.basename(inputPath)}`,
-      type: 'video-edit',
-      capabilityStatus: 'WORKING',
-      detail: 'Memotong dan menyunting video dengan FFmpeg...',
-    });
-
-    try {
-      const sourceProbe = await probeMedia(inputPath);
-      const clamped = clampClipWindow(reqStart, reqEnd, sourceProbe.durationSec);
       const outFilename = `edit_${aspectRatio.replace(':', 'x')}_${Date.now()}.mp4`;
       const outPath = path.join(MEDIA_FOLDERS.exports, outFilename);
 
-      await renderViralClip({
-        inputPath,
-        outputPath: outPath,
-        startSec: clamped.startSec,
-        endSec: clamped.endSec,
-        aspectRatio,
-        titleOverlay: titleOverlay || undefined,
-      });
+      try {
+        const sourceProbe = await probeMedia(inputPath);
+        const clamped = validateClipRangeAgainstProbe(reqStart, reqEnd, sourceProbe.durationSec);
 
-      const outProbe = await probeMedia(outPath);
-      const stats = fs.statSync(outPath);
-      const videoUrl = `/api/media/exports/${outFilename}`;
-      const asset = registerDownload({
-        name: outFilename,
-        kind: 'video',
-        url: videoUrl,
-        mimeType: 'video/mp4',
-        sizeLabel: formatBytes(stats.size),
-        sourceLabel: `Editor Video (${aspectRatio})`,
-      });
+        const outProbe = await renderViralClip({
+          inputPath,
+          outputPath: outPath,
+          startSec: clamped.startSec,
+          endSec: clamped.endSec,
+          aspectRatio,
+          titleOverlay: titleOverlay || undefined,
+          signal,
+        });
 
-      updateJob(job.id, {
-        status: 'completed',
-        progress: 100,
-        detail: `Video hasil suntingan siap (${outProbe.durationSec} detik).`,
-        outputUrl: videoUrl,
-      });
+        const stats = fs.statSync(outPath);
+        const videoUrl = `/api/media/exports/${outFilename}`;
+        const asset = registerDownload({
+          name: outFilename,
+          kind: 'video',
+          url: videoUrl,
+          mimeType: 'video/mp4',
+          sizeLabel: formatBytes(stats.size),
+          sourceLabel: `Editor Video (${aspectRatio})`,
+        });
 
-      res.json({ videoUrl, asset, probe: outProbe, jobId: job.id });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal menyunting video.';
-      updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      res.status(500).json({ error: msg });
+        updateJob(job.id, {
+          status: 'completed',
+          progress: 100,
+          detail: `Video hasil suntingan siap (${outProbe.durationSec} detik).`,
+          outputUrl: videoUrl,
+        });
+
+        res.json({ videoUrl, asset, probe: outProbe, jobId: job.id });
+      } catch (err) {
+        fs.rmSync(outPath, { force: true });
+        const msg = err instanceof Error ? err.message : 'Gagal menyunting video.';
+        const isValidationErr = msg.includes('Waktu') || msg.includes('Rentang');
+        updateJob(job.id, {
+          status: signal.aborted ? 'cancelled' : 'failed',
+          progress: 100,
+          error: msg,
+          detail: msg,
+        });
+        res.status(isValidationErr ? 400 : 500).json({ error: msg });
+      } finally {
+        if (req.file) {
+          fs.rmSync(req.file.path, { force: true });
+        }
+      }
     }
-  });
+  );
 
   // Save browser-edited canvas PNG/JPG asset to Download Center & Reference Library
-  router.post('/creative/save-canvas-asset', async (req, res) => {
+  router.post('/creative/save-canvas-asset', rateLimit('upload', 20, 60_000), async (req, res) => {
     const dataUrl = String(req.body?.dataUrl || '');
     const name = String(req.body?.name || `desain_${Date.now()}.png`).replace(/[^a-zA-Z0-9._-]/g, '_');
     const sourceLabel = String(req.body?.sourceLabel || 'Editor Gambar Lokal');
@@ -543,10 +768,21 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const ext = match[1] === 'png' ? '.png' : '.jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.byteLength === 0 || buffer.byteLength > 15 * 1024 * 1024) {
+      res.status(400).json({ error: 'Ukuran gambar kanvas tidak valid (maksimal 15 MB).' });
+      return;
+    }
+
+    const signature = inspectBufferSignature(buffer);
+    if (signature !== 'png' && signature !== 'jpeg') {
+      res.status(400).json({ error: 'Isi biner gambar kanvas tidak valid.' });
+      return;
+    }
+
+    const ext = signature === 'png' ? '.png' : '.jpg';
     const safeFile = `${path.basename(name, path.extname(name))}_${Date.now()}${ext}`;
     const outPath = path.join(MEDIA_FOLDERS.thumbnails, safeFile);
-    const buffer = Buffer.from(match[2], 'base64');
     fs.writeFileSync(outPath, buffer);
 
     const url = `/api/media/thumbnails/${safeFile}`;
@@ -561,20 +797,226 @@ export function createApiRouter(): express.Router {
     res.json({ url, asset });
   });
 
+  // Foto Studio: Save browser Canvas PNG/JPG into Download Center AND Photo Gallery (version history)
+  router.post('/photo/save-gallery', rateLimit('upload', 25, 60_000), async (req, res) => {
+    const dataUrl = String(req.body?.dataUrl || '');
+    const title = String(req.body?.title || 'Foto Studio').trim().slice(0, 80);
+    const promptText = String(req.body?.prompt || title).trim().slice(0, 500);
+    const mode = (req.body?.mode || 'edit-image') as PhotoToolMode;
+    const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
+    const sourceImageUrl = req.body?.sourceImageUrl ? String(req.body.sourceImageUrl) : undefined;
+    const parentId = req.body?.parentId ? String(req.body.parentId) : undefined;
+    const referenceIds = Array.isArray(req.body?.referenceIds)
+      ? req.body.referenceIds.map(String)
+      : [];
+
+    const match = dataUrl.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      res.status(400).json({ error: 'Format gambar kanvas tidak valid.' });
+      return;
+    }
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.byteLength === 0 || buffer.byteLength > 15 * 1024 * 1024) {
+      res.status(400).json({ error: 'Ukuran gambar kanvas tidak valid (maksimal 15 MB).' });
+      return;
+    }
+    const signature = inspectBufferSignature(buffer);
+    if (signature !== 'png' && signature !== 'jpeg') {
+      res.status(400).json({ error: 'Isi biner gambar kanvas tidak valid.' });
+      return;
+    }
+
+    const ext = signature === 'png' ? '.png' : '.jpg';
+    const safeFile = `foto_kanvas_${aspectRatio.replace(':', 'x')}_${Date.now()}${ext}`;
+    const outPath = path.join(MEDIA_FOLDERS.thumbnails, safeFile);
+    fs.writeFileSync(outPath, buffer);
+    const url = `/api/media/thumbnails/${safeFile}`;
+
+    const dbBefore = loadDb();
+    const rootId = parentId || undefined;
+    const maxVersion = (dbBefore.photoGallery ?? [])
+      .filter((p) => rootId && (p.id === rootId || p.parentId === rootId))
+      .reduce((max, p) => Math.max(max, p.version), 0);
+
+    const photoItem = addPhotoGalleryItem({
+      title: title || 'Edit Foto Lokal',
+      prompt: promptText,
+      mode,
+      aspectRatio,
+      imageUrl: url,
+      sourceImageUrl,
+      referenceIds,
+      modelUsed: 'html5-canvas-compositor',
+      providerName: 'HTML5 Canvas Lokal (Rp 0)',
+      isLocalProcessing: true,
+      parentId: rootId,
+      version: rootId ? maxVersion + 1 : 1,
+    });
+
+    const asset = registerDownload({
+      name: safeFile,
+      kind: 'image',
+      url,
+      mimeType: ext === '.png' ? 'image/png' : 'image/jpeg',
+      sizeLabel: formatBytes(buffer.byteLength),
+      sourceLabel: `Foto Studio (${mode})`,
+      studio: 'photo',
+    });
+
+    res.json({ url, photoItem, asset });
+  });
+
+  // Foto Studio: Cost-Guarded Generative Image Processing (Text-to-Image, I2I, Edit, Variation, Style Transfer)
+  router.post('/photo/process', rateLimit('ai', 15, 60_000), async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const mode = (req.body?.mode || 'text-to-image') as PhotoToolMode;
+    const aspectRatio = (req.body?.aspectRatio || '1:1') as AspectRatioOption;
+    const modelId = req.body?.modelId ? String(req.body.modelId) : 'gemini-3.1-flash-lite-image';
+    const referenceIds = Array.isArray(req.body?.referenceIds) ? req.body.referenceIds.map(String) : [];
+    const sourceImageUrl = req.body?.sourceImageUrl ? String(req.body.sourceImageUrl) : undefined;
+    const parentId = req.body?.parentId ? String(req.body.parentId) : undefined;
+    const title = String(req.body?.title || prompt.slice(0, 48) || 'Foto AI').trim();
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt Foto Studio tidak boleh kosong.' });
+      return;
+    }
+
+    const db = loadDb();
+    const refUrls: string[] = [];
+    if (sourceImageUrl) {
+      refUrls.push(sourceImageUrl);
+    }
+    for (const rid of referenceIds) {
+      const found = db.references.find((r) => r.id === rid);
+      if (found && !refUrls.includes(found.imageUrl)) {
+        refUrls.push(found.imageUrl);
+      }
+    }
+
+    const modeHintMap: Record<PhotoToolMode, string> = {
+      'text-to-image': '',
+      'image-to-image': 'Transformasikan gambar referensi sesuai instruksi dengan tetap menjaga subjek utama: ',
+      'edit-image': 'Lakukan penyuntingan terarah pada gambar terlampir tanpa merusak bagian lain: ',
+      'remove-bg': 'Hapus atau bersihkan latar belakang gambar menjadi latar polos bersih sambil mempertahankan subjek utama secara presisi: ',
+      'remove-object': 'Hapus objek pengganggu yang diminta pada gambar dan isi area secara natural: ',
+      upscale: 'Tingkatkan ketajaman dan detail gambar dengan mempertahankan komposisi asli: ',
+      restore: 'Restorasi kualitas foto agar lebih jernih, seimbang pencahayaannya, dan bebas buram: ',
+      'style-transfer': 'Terapkan gaya visual yang diminta sambil mempertahankan struktur subjek referensi: ',
+      'poster-thumbnail': 'Buat komposisi poster atau thumbnail visual yang kontras, bersih, dan menarik perhatian: ',
+      variation: 'Buat variasi komposisi dan pencahayaan baru dengan menjaga identitas karakter/produk referensi: ',
+    };
+    const effectivePrompt = `${modeHintMap[mode] || ''}${prompt}`;
+
+    const { job } = createJob({
+      title: `Foto AI (${mode}): ${title.slice(0, 32)}`,
+      type: 'photo-gen',
+      studio: 'photo',
+      modelUsed: modelId,
+      capabilityStatus: db.costGuard.allowPaidModels && db.costGuard.geminiKeyConfigured ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      detail: 'Memproses generasi gambar lewat Gemini Image AI...',
+    });
+
+    try {
+      const { base64Data, mimeType, modelUsed } = await generatePaidAiImage({
+        prompt: effectivePrompt,
+        aspectRatio,
+        modelId,
+        referenceImageUrls: refUrls,
+      });
+      const buffer = Buffer.from(base64Data, 'base64');
+      const sig = inspectBufferSignature(buffer);
+      const ext = sig === 'png' ? '.png' : '.jpg';
+      const filename = `ai_foto_${Date.now()}${ext}`;
+      const outPath = path.join(MEDIA_FOLDERS.references, filename);
+      fs.writeFileSync(outPath, buffer);
+      const imageUrl = `/api/media/references/${filename}`;
+
+      const dbNow = loadDb();
+      const rootId = parentId || undefined;
+      const maxVersion = (dbNow.photoGallery ?? [])
+        .filter((p) => rootId && (p.id === rootId || p.parentId === rootId))
+        .reduce((max, p) => Math.max(max, p.version), 0);
+
+      const photoItem = addPhotoGalleryItem({
+        title,
+        prompt,
+        mode,
+        aspectRatio,
+        imageUrl,
+        sourceImageUrl,
+        referenceIds,
+        modelUsed,
+        providerName: 'Google Gemini API (Berbayar)',
+        isLocalProcessing: false,
+        parentId: rootId,
+        version: rootId ? maxVersion + 1 : 1,
+      });
+
+      const asset = registerDownload({
+        name: filename,
+        kind: 'image',
+        url: imageUrl,
+        mimeType,
+        sizeLabel: formatBytes(buffer.byteLength),
+        sourceLabel: `Foto AI (${modelUsed})`,
+        studio: 'photo',
+      });
+
+      updateJob(job.id, {
+        status: 'completed',
+        progress: 100,
+        detail: `Gambar selesai dibuat menggunakan ${modelUsed}.`,
+        outputUrl: imageUrl,
+      });
+
+      const latestDb = loadDb();
+      const creditLedger = buildCreditLedgerState(latestDb);
+      res.json({
+        photoItem,
+        asset,
+        costGuard: latestDb.costGuard,
+        creditLedger,
+        jobId: job.id,
+      });
+    } catch (err) {
+      const msg = formatGeminiError(err);
+      updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
+      const blocked = /cost guard|free guard|berbayar|kuota/i.test(msg);
+      res.status(blocked ? 402 : 400).json({ error: msg, blockedByCostGuard: blocked, jobId: job.id });
+    }
+  });
+
+  router.delete('/photo/gallery/:id', (req, res) => {
+    const ok = deletePhotoGalleryItem(req.params.id);
+    const db = loadDb();
+    res.json({ ok, photoGallery: db.photoGallery ?? [] });
+  });
+
   // Gated Paid Adapters (blocked by Cost Guard unless explicitly unlocked)
-  router.post('/creative/generate-image', async (req, res) => {
+  router.post('/creative/generate-image', rateLimit('ai', 15, 60_000), async (req, res) => {
     const prompt = String(req.body?.prompt || '').trim();
     const aspectRatio = (req.body?.aspectRatio || '1:1') as AspectRatioOption;
+    const modelId = req.body?.modelId ? String(req.body.modelId) : undefined;
+    const referenceImageUrls = Array.isArray(req.body?.referenceImageUrls)
+      ? req.body.referenceImageUrls.map(String)
+      : undefined;
     if (!prompt) {
       res.status(400).json({ error: 'Prompt gambar tidak boleh kosong.' });
       return;
     }
     try {
-      const { base64Data, mimeType } = await generatePaidAiImage({ prompt, aspectRatio });
-      const ext = mimeType.includes('png') ? '.png' : '.jpg';
+      const { base64Data, mimeType, modelUsed } = await generatePaidAiImage({
+        prompt,
+        aspectRatio,
+        modelId,
+        referenceImageUrls,
+      });
+      const buffer = Buffer.from(base64Data, 'base64');
+      const sig = inspectBufferSignature(buffer);
+      const ext = sig === 'png' ? '.png' : '.jpg';
       const filename = `ai_img_${Date.now()}${ext}`;
       const outPath = path.join(MEDIA_FOLDERS.references, filename);
-      const buffer = Buffer.from(base64Data, 'base64');
       fs.writeFileSync(outPath, buffer);
       const imageUrl = `/api/media/references/${filename}`;
       const asset = registerDownload({
@@ -583,15 +1025,16 @@ export function createApiRouter(): express.Router {
         url: imageUrl,
         mimeType,
         sizeLabel: formatBytes(buffer.byteLength),
-        sourceLabel: 'Gemini Image AI (Berbayar)',
+        sourceLabel: `${modelUsed} (Berbayar)`,
+        studio: 'photo',
       });
-      res.json({ imageUrl, asset });
+      res.json({ imageUrl, asset, modelUsed });
     } catch (err) {
       res.status(402).json({ error: formatGeminiError(err), blockedByCostGuard: true });
     }
   });
 
-  router.post('/creative/generate-music', async (req, res) => {
+  router.post('/creative/generate-music', rateLimit('ai', 15, 60_000), async (req, res) => {
     const prompt = String(req.body?.prompt || '').trim();
     if (!prompt) {
       res.status(400).json({ error: 'Prompt musik tidak boleh kosong.' });
@@ -618,47 +1061,57 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  // Viral Clip Studio: Upload video
-  router.post('/viral/upload', upload.single('video'), async (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: 'Pilih berkas video MP4, WebM, atau MOV.' });
-      return;
+  // Viral Clip Studio: Upload video (magic-byte + FFprobe verified)
+  router.post(
+    '/viral/upload',
+    rateLimit('upload', 20, 60_000),
+    upload.single('video'),
+    async (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Pilih berkas video MP4, WebM, atau MOV.' });
+        return;
+      }
+      try {
+        await validateUploadedMedia({
+          filePath: req.file.path,
+          originalName: req.file.originalname,
+          declaredMime: req.file.mimetype,
+          allowedMimes: ALLOWED_VIDEO_MIMES,
+          kind: 'video',
+          maxBytes: MAX_VIDEO_BYTES,
+        });
+        const probe = await probeMedia(req.file.path);
+        const loudness = probe.hasAudio ? await analyzeAudioLoudness(req.file.path) : undefined;
+        const filename = path.basename(req.file.path);
+        const info: UploadedVideoInfo = {
+          id: `vid_${crypto.randomBytes(4).toString('hex')}`,
+          filename,
+          originalName: req.file.originalname,
+          url: `/api/media/uploads/${filename}`,
+          durationSec: probe.durationSec,
+          width: probe.width,
+          height: probe.height,
+          fps: probe.fps,
+          hasAudio: probe.hasAudio,
+          sizeBytes: req.file.size,
+          meanVolumeDb: loudness?.meanVolumeDb,
+          maxVolumeDb: loudness?.maxVolumeDb,
+          audioRecommendation: loudness?.recommendation,
+          isDemoSample: false,
+          uploadedAt: new Date().toISOString(),
+        };
+        res.json({ videoInfo: info });
+      } catch (err) {
+        fs.rmSync(req.file.path, { force: true });
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal membaca metadata video.',
+        });
+      }
     }
-    if (!ALLOWED_VIDEO_MIMES.has(req.file.mimetype)) {
-      fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: 'Format video harus MP4, WebM, MOV, atau MKV.' });
-      return;
-    }
-    try {
-      const probe = await probeMedia(req.file.path);
-      const loudness = probe.hasAudio ? await analyzeAudioLoudness(req.file.path) : undefined;
-      const filename = path.basename(req.file.path);
-      const info: UploadedVideoInfo = {
-        id: `vid_${crypto.randomBytes(4).toString('hex')}`,
-        filename,
-        originalName: req.file.originalname,
-        url: `/api/media/uploads/${filename}`,
-        durationSec: probe.durationSec,
-        width: probe.width,
-        height: probe.height,
-        fps: probe.fps,
-        hasAudio: probe.hasAudio,
-        sizeBytes: req.file.size,
-        meanVolumeDb: loudness?.meanVolumeDb,
-        maxVolumeDb: loudness?.maxVolumeDb,
-        audioRecommendation: loudness?.recommendation,
-        isDemoSample: false,
-        uploadedAt: new Date().toISOString(),
-      };
-      res.json({ videoInfo: info });
-    } catch (err) {
-      fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membaca metadata video.' });
-    }
-  });
+  );
 
   // Viral Clip Studio: Generate genuine MP4 sample video via FFmpeg (labeled DEMO)
-  router.post('/viral/demo-sample', async (_req, res) => {
+  router.post('/viral/demo-sample', rateLimit('render', 12, 60_000), async (_req, res) => {
     try {
       const filename = `contoh_viral_demo_${Date.now()}.mp4`;
       const outPath = path.join(MEDIA_FOLDERS.uploads, filename);
@@ -690,22 +1143,36 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  // Viral Clip Studio: Video Understanding + Transcript + Moments + Candidate Ranking
-  router.post('/viral/analyze', async (req, res) => {
-    const videoInfo = req.body?.videoInfo as UploadedVideoInfo | undefined;
-    if (!videoInfo?.filename) {
+  // Viral Clip Studio: Video Understanding (NEVER trusts browser durationSec or hasAudio!)
+  router.post('/viral/analyze', rateLimit('ai', 20, 60_000), async (req, res) => {
+    const clientVideo = req.body?.videoInfo as Partial<UploadedVideoInfo> | undefined;
+    const filename = String(clientVideo?.filename || req.body?.filename || '').trim();
+    if (!filename) {
       res.status(400).json({ error: 'Unggah atau muat video terlebih dahulu.' });
       return;
     }
 
-    const videoPath = resolveSafeMediaPath('uploads', videoInfo.filename);
+    const videoPath = resolveSafeMediaPath('uploads', filename);
     if (!videoPath || !fs.existsSync(videoPath)) {
       res.status(404).json({ error: 'Berkas video sumber tidak ditemukan di server.' });
       return;
     }
 
-    const { job } = createJob({
-      title: `Analisis Klip Viral: ${videoInfo.originalName}`,
+    let realProbe;
+    try {
+      realProbe = await probeMedia(videoPath);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memvalidasi berkas video dengan FFprobe.',
+      });
+      return;
+    }
+
+    const safeTitle = String(clientVideo?.originalName || filename).slice(0, 120);
+    const videoId = String(clientVideo?.id || `vid_${crypto.randomBytes(4).toString('hex')}`);
+
+    const { job, signal } = createJob({
+      title: `Analisis Klip Viral: ${safeTitle}`,
       type: 'viral-analyze',
       capabilityStatus: 'WORKING',
       detail: 'Mengekstrak frame kunci dan audio untuk analisis AI...',
@@ -713,23 +1180,26 @@ export function createApiRouter(): express.Router {
 
     const tempFiles: string[] = [];
     try {
-      const frameTimes = [0.1, 0.35, 0.6, 0.85].map((ratio) =>
-        Math.max(0.2, Number((videoInfo.durationSec * ratio).toFixed(2)))
-      );
+      const loudness = realProbe.hasAudio ? await analyzeAudioLoudness(videoPath) : undefined;
+      const frameTimes = [0.1, 0.35, 0.6, 0.85].map((ratio) => {
+        const raw = realProbe.durationSec * ratio;
+        return Math.min(Math.max(0.1, Number(raw.toFixed(2))), Math.max(0.15, realProbe.durationSec - 0.1));
+      });
       const framePaths: Array<{ timeSec: number; path: string }> = [];
       for (let i = 0; i < frameTimes.length; i++) {
+        if (signal.aborted) throw new Error('Analisis dibatalkan.');
         const framePath = path.join(MEDIA_FOLDERS.temp, `frame_${Date.now()}_${i}.jpg`);
         tempFiles.push(framePath);
-        await extractFrameThumbnail(videoPath, frameTimes[i], framePath);
+        await extractFrameThumbnail(videoPath, frameTimes[i], framePath, signal);
         framePaths.push({ timeSec: frameTimes[i], path: framePath });
       }
 
       let transcript = '';
-      if (videoInfo.hasAudio) {
+      if (realProbe.hasAudio) {
         updateJob(job.id, { progress: 40, detail: 'Mentranskripsi suara dari video...' });
         const audioPath = path.join(MEDIA_FOLDERS.temp, `vaudio_${Date.now()}.mp3`);
         tempFiles.push(audioPath);
-        const extracted = await extractAudioForTranscription(videoPath, audioPath);
+        const extracted = await extractAudioForTranscription(videoPath, audioPath, signal);
         if (extracted) {
           try {
             const tr = await transcribeAudioFile({ filePath: audioPath, mimeType: 'audio/mp3' });
@@ -743,20 +1213,20 @@ export function createApiRouter(): express.Router {
       updateJob(job.id, { progress: 70, detail: 'Mendeteksi momen lucu, emosional, mengejutkan & informatif...' });
 
       const aiResult = await analyzeVideoForViralClips({
-        durationSec: videoInfo.durationSec,
+        durationSec: realProbe.durationSec,
         transcript,
         frameJpgPaths: framePaths,
-        videoTitle: videoInfo.originalName,
+        videoTitle: safeTitle,
       });
 
       const clampedMoments = aiResult.moments.map((m) => {
-        const clamped = clampClipWindow(m.startSec, m.endSec, videoInfo.durationSec);
+        const clamped = clampClipWindow(m.startSec, m.endSec, realProbe.durationSec);
         return { ...m, startSec: clamped.startSec, endSec: clamped.endSec };
       });
-      const candidates = rankClipCandidates(clampedMoments, videoInfo.originalName);
+      const candidates = rankClipCandidates(clampedMoments, safeTitle);
       const analysis: ViralAnalysis = {
         id: `ana_${Date.now()}`,
-        videoId: videoInfo.id,
+        videoId,
         transcript:
           transcript ||
           aiResult.cues.map((c) => c.text).join(' ') ||
@@ -767,7 +1237,7 @@ export function createApiRouter(): express.Router {
         hookSuggestions: aiResult.hookSuggestions,
         titleSuggestions: aiResult.titleSuggestions,
         captionSuggestions: aiResult.captionSuggestions,
-        audioSummary: videoInfo.audioRecommendation || 'Audio siap diproses.',
+        audioSummary: loudness?.recommendation || 'Audio siap diproses.',
         modelUsed: aiResult.modelUsed,
         capabilityStatus: 'WORKING',
         createdAt: new Date().toISOString(),
@@ -776,11 +1246,16 @@ export function createApiRouter(): express.Router {
       updateJob(job.id, {
         status: 'completed',
         progress: 100,
-        detail: `${candidates.length} kandidat klip ditemukan & diurutkan.`,
+        detail: `${candidates.length} kandidat klip ditemukan & diurutkan (durasi sumber ${realProbe.durationSec}s).`,
       });
 
       const dbNow = loadDb();
-      res.json({ analysis, costGuard: dbNow.costGuard, jobId: job.id });
+      res.json({
+        analysis,
+        authoritativeProbe: realProbe,
+        costGuard: dbNow.costGuard,
+        jobId: job.id,
+      });
     } catch (err) {
       const msg = formatGeminiError(err);
       updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
@@ -792,26 +1267,60 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  // Viral Clip Studio: Batch Clip Processing (9:16 Reframe + Subtitles + Thumbnail)
-  router.post('/viral/export-batch', async (req, res) => {
-    const videoInfo = req.body?.videoInfo as UploadedVideoInfo | undefined;
-    const candidates = (req.body?.candidates || []) as ClipCandidate[];
-    const cues = (req.body?.cues || []) as SubtitleCue[];
+  // Viral Clip Studio: Batch Clip Processing (Authoritative FFprobe duration validation)
+  router.post('/viral/export-batch', rateLimit('render', 12, 60_000), async (req, res) => {
+    const clientVideo = req.body?.videoInfo as Partial<UploadedVideoInfo> | undefined;
+    const filename = String(clientVideo?.filename || req.body?.filename || '').trim();
+    const candidates = req.body?.candidates as ClipCandidate[] | undefined;
+    const cues = Array.isArray(req.body?.cues) ? (req.body.cues as SubtitleCue[]) : [];
     const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
     const burnSubtitles = Boolean(req.body?.burnSubtitles);
 
-    if (!videoInfo?.filename || !Array.isArray(candidates) || candidates.length === 0) {
+    if (!filename || !Array.isArray(candidates) || candidates.length === 0) {
       res.status(400).json({ error: 'Pilih minimal 1 kandidat klip untuk diekspor.' });
       return;
     }
 
-    const videoPath = resolveSafeMediaPath('uploads', videoInfo.filename);
+    if (candidates.length > 6) {
+      res.status(400).json({ error: 'Maksimal 6 kandidat klip dapat diekspor dalam satu batch.' });
+      return;
+    }
+
+    const videoPath = resolveSafeMediaPath('uploads', filename);
     if (!videoPath || !fs.existsSync(videoPath)) {
       res.status(404).json({ error: 'Video sumber tidak ditemukan.' });
       return;
     }
 
-    const { job } = createJob({
+    let realProbe;
+    try {
+      realProbe = await probeMedia(videoPath);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memeriksa metadata video sumber.',
+      });
+      return;
+    }
+
+    const validatedWindows: Array<{ startSec: number; endSec: number; durationSec: number }> = [];
+    try {
+      for (const cand of candidates) {
+        if (!cand?.moment) {
+          throw new Error('Struktur kandidat klip tidak valid.');
+        }
+        validatedWindows.push(
+          validateClipRangeAgainstProbe(cand.moment.startSec, cand.moment.endSec, realProbe.durationSec)
+        );
+      }
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Rentang klip tidak valid.',
+        authoritativeDurationSec: realProbe.durationSec,
+      });
+      return;
+    }
+
+    const { job, signal } = createJob({
       title: `Ekspor Batch ${candidates.length} Klip (${aspectRatio})`,
       type: 'viral-export',
       capabilityStatus: 'WORKING',
@@ -819,23 +1328,21 @@ export function createApiRouter(): express.Router {
     });
 
     const exportedCandidates: ClipCandidate[] = [];
-    const tempSrts: string[] = [];
+    const tempFilesToCleanOnAbort: string[] = [];
 
     try {
       for (let i = 0; i < candidates.length; i++) {
-        if (isJobCancelled(job.id)) {
+        if (isJobCancelled(job.id) || signal.aborted) {
+          for (const p of tempFilesToCleanOnAbort) fs.rmSync(p, { force: true });
           res.status(409).json({ error: 'Ekspor batch dibatalkan.' });
           return;
         }
+
         const cand = candidates[i];
-        const clamped = clampClipWindow(
-          cand.moment.startSec,
-          cand.moment.endSec,
-          videoInfo.durationSec
-        );
+        const clamped = validatedWindows[i];
 
         const srtText = cuesToSrt(cues, clamped.startSec);
-        const srtFilename = `klip_${cand.rank}_${Date.now()}.srt`;
+        const srtFilename = `klip_${cand.rank}_${Date.now()}_${i}.srt`;
         const srtOutPath = path.join(MEDIA_FOLDERS.exports, srtFilename);
         let srtForBurn: string | undefined;
 
@@ -854,10 +1361,11 @@ export function createApiRouter(): express.Router {
           }
         }
 
-        const clipFilename = `klip_${cand.rank}_${aspectRatio.replace(':', 'x')}_${Date.now()}.mp4`;
+        const clipFilename = `klip_${cand.rank}_${aspectRatio.replace(':', 'x')}_${Date.now()}_${i}.mp4`;
         const clipOutPath = path.join(MEDIA_FOLDERS.exports, clipFilename);
+        tempFilesToCleanOnAbort.push(clipOutPath);
 
-        await renderViralClip({
+        const outProbe = await renderViralClip({
           inputPath: videoPath,
           outputPath: clipOutPath,
           startSec: clamped.startSec,
@@ -865,11 +1373,22 @@ export function createApiRouter(): express.Router {
           aspectRatio,
           srtPath: srtForBurn,
           titleOverlay: cand.recommendedTitle,
+          signal,
         });
 
-        const thumbFilename = `thumb_klip_${cand.rank}_${Date.now()}.jpg`;
+        // Double-check rendered duration never exceeds source duration (with 0.5s mux tolerance)
+        if (outProbe.durationSec > realProbe.durationSec + 0.5) {
+          fs.rmSync(clipOutPath, { force: true });
+          throw new Error('Hasil klip melebihi durasi video sumber.');
+        }
+
+        const thumbFilename = `thumb_klip_${cand.rank}_${Date.now()}_${i}.jpg`;
         const thumbOutPath = path.join(MEDIA_FOLDERS.thumbnails, thumbFilename);
-        await extractFrameThumbnail(videoPath, clamped.startSec + clamped.durationSec * 0.4, thumbOutPath);
+        const thumbTime = Math.min(
+          Math.max(0.1, clamped.startSec + clamped.durationSec * 0.4),
+          Math.max(0.1, realProbe.durationSec - 0.1)
+        );
+        await extractFrameThumbnail(videoPath, thumbTime, thumbOutPath, signal);
 
         const clipStats = fs.statSync(clipOutPath);
         const clipUrl = `/api/media/exports/${clipFilename}`;
@@ -895,6 +1414,11 @@ export function createApiRouter(): express.Router {
 
         exportedCandidates.push({
           ...cand,
+          moment: {
+            ...cand.moment,
+            startSec: clamped.startSec,
+            endSec: clamped.endSec,
+          },
           exportedUrl: clipUrl,
           thumbnailUrl: thumbUrl,
           srtUrl: srtText.trim() ? `/api/media/exports/${srtFilename}` : undefined,
@@ -914,68 +1438,130 @@ export function createApiRouter(): express.Router {
       });
 
       const dbNow = loadDb();
-      res.json({ exportedCandidates, downloads: dbNow.downloads, jobId: job.id });
+      res.json({
+        exportedCandidates,
+        authoritativeProbe: realProbe,
+        downloads: dbNow.downloads,
+        jobId: job.id,
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengekspor klip.';
-      updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      res.status(500).json({ error: msg });
-    } finally {
-      for (const s of tempSrts) {
-        fs.rmSync(s, { force: true });
-      }
+      const msg = signal.aborted
+        ? 'Ekspor batch dibatalkan.'
+        : err instanceof Error
+        ? err.message
+        : 'Gagal mengekspor klip.';
+      updateJob(job.id, {
+        status: signal.aborted ? 'cancelled' : 'failed',
+        progress: 100,
+        error: msg,
+        detail: msg,
+      });
+      res.status(signal.aborted ? 409 : 500).json({ error: msg });
     }
   });
 
-  // Extract single frame thumbnail for Thumbnail Creator
-  router.post('/viral/thumbnail', async (req, res) => {
-    const filename = String(req.body?.filename || '');
-    const timeSec = Number(req.body?.timeSec) || 1;
+  // Extract single frame thumbnail for Thumbnail Creator (validated via FFprobe duration)
+  router.post('/viral/thumbnail', rateLimit('render', 20, 60_000), async (req, res) => {
+    const filename = String(req.body?.filename || '').trim();
+    const reqTime = Number(req.body?.timeSec);
+    if (!filename || !Number.isFinite(reqTime) || reqTime < 0) {
+      res.status(400).json({ error: 'Nama video dan waktu frame tidak valid.' });
+      return;
+    }
+
     const videoPath = resolveSafeMediaPath('uploads', filename);
     if (!videoPath || !fs.existsSync(videoPath)) {
       res.status(404).json({ error: 'Video sumber tidak ditemukan.' });
       return;
     }
+
     try {
+      const realProbe = await probeMedia(videoPath);
+      const safeTime = Math.min(Math.max(0.05, reqTime), Math.max(0.05, realProbe.durationSec - 0.05));
       const thumbFilename = `frame_${Date.now()}.jpg`;
       const outPath = path.join(MEDIA_FOLDERS.thumbnails, thumbFilename);
-      await extractFrameThumbnail(videoPath, timeSec, outPath);
-      res.json({ frameUrl: `/api/media/thumbnails/${thumbFilename}` });
+      await extractFrameThumbnail(videoPath, safeTime, outPath);
+      res.json({
+        frameUrl: `/api/media/thumbnails/${thumbFilename}`,
+        clampedTimeSec: Number(safeTime.toFixed(2)),
+        authoritativeDurationSec: realProbe.durationSec,
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengambil frame video.' });
     }
   });
 
   // Reference Library CRUD + Matching
-  router.post('/references', upload.single('image'), (req, res) => {
-    const name = String(req.body?.name || '').trim();
-    const category = (req.body?.category || 'karakter') as ReferenceCategory;
-    const description = String(req.body?.description || '').trim();
-    const consistencyNotes = String(req.body?.consistencyNotes || '').trim();
-    const tagsRaw = String(req.body?.tags || '');
-    const tags = tagsRaw
-      .split(',')
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean);
+  router.post(
+    '/references',
+    rateLimit('upload', 20, 60_000),
+    upload.single('image'),
+    async (req, res) => {
+      const name = String(req.body?.name || '').trim();
+      const category = (req.body?.category || 'karakter') as ReferenceCategory;
+      const description = String(req.body?.description || '').trim();
+      const consistencyNotes = String(req.body?.consistencyNotes || '').trim();
+      const tagsRaw = String(req.body?.tags || '');
+      const tags = tagsRaw
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
 
-    if (!name || !req.file) {
-      if (req.file) fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: 'Nama referensi dan berkas gambar wajib diisi.' });
+      if (!name || !req.file) {
+        if (req.file) fs.rmSync(req.file.path, { force: true });
+        res.status(400).json({ error: 'Nama referensi dan berkas gambar wajib diisi.' });
+        return;
+      }
+
+      try {
+        await validateUploadedMedia({
+          filePath: req.file.path,
+          originalName: req.file.originalname,
+          declaredMime: req.file.mimetype,
+          allowedMimes: ALLOWED_IMAGE_MIMES,
+          kind: 'image',
+          maxBytes: MAX_IMAGE_BYTES,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gambar referensi harus berupa JPG, PNG, atau WebP yang valid.',
+        });
+        return;
+      }
+
+      const filename = path.basename(req.file.path);
+      const created = addReference({
+        name,
+        category,
+        description: description || name,
+        consistencyNotes: consistencyNotes || 'Jaga warna, bentuk, dan pencahayaan tetap seragam.',
+        tags: tags.length > 0 ? tags : [name.toLowerCase(), category],
+        imageUrl: `/api/media/references/${filename}`,
+      });
+      res.json({ reference: created });
+    }
+  );
+
+  router.post('/references/from-asset', rateLimit('upload', 25, 60_000), (req, res) => {
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const category = (req.body?.category || 'gaya') as ReferenceCategory;
+    const description = String(req.body?.description || name).trim().slice(0, 240);
+    const consistencyNotes = String(
+      req.body?.consistencyNotes || 'Jaga warna, komposisi, dan subjek tetap seragam.'
+    ).trim();
+    const imageUrl = String(req.body?.imageUrl || '').trim();
+    const resolved = resolveAssetOrMediaPath(imageUrl);
+    if (!name || !resolved || !fs.existsSync(resolved)) {
+      res.status(400).json({ error: 'Gambar yang dipilih tidak valid atau tidak ditemukan.' });
       return;
     }
-    if (!ALLOWED_IMAGE_MIMES.has(req.file.mimetype)) {
-      fs.rmSync(req.file.path, { force: true });
-      res.status(400).json({ error: 'Gambar referensi harus berupa JPG, PNG, atau WebP.' });
-      return;
-    }
-
-    const filename = path.basename(req.file.path);
     const created = addReference({
       name,
       category,
-      description: description || name,
-      consistencyNotes: consistencyNotes || 'Jaga warna, bentuk, dan pencahayaan tetap seragam.',
-      tags: tags.length > 0 ? tags : [name.toLowerCase(), category],
-      imageUrl: `/api/media/references/${filename}`,
+      description,
+      consistencyNotes,
+      tags: [name.toLowerCase(), category, 'galeri-foto'],
+      imageUrl,
     });
     res.json({ reference: created });
   });
@@ -990,6 +1576,11 @@ export function createApiRouter(): express.Router {
     const db = loadDb();
     const matches = matchReferencesForPrompt(prompt, db.references);
     res.json({ matches });
+  });
+
+  router.delete('/downloads/:id', (req, res) => {
+    const ok = deleteDownloadAsset(req.params.id);
+    res.json({ ok });
   });
 
   // Project History & Auto-save
@@ -1008,7 +1599,7 @@ export function createApiRouter(): express.Router {
     res.json({ ok });
   });
 
-  // Job Queue cancel
+  // Job Queue cancel & retry
   router.post('/jobs/:id/cancel', (req, res) => {
     const job = cancelJob(req.params.id);
     if (!job) {
@@ -1018,28 +1609,52 @@ export function createApiRouter(): express.Router {
     res.json({ job });
   });
 
+  router.post('/jobs/:id/retry', (req, res) => {
+    const job = markJobQueuedForRetry(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Pekerjaan tidak ditemukan.' });
+      return;
+    }
+    res.json({ job });
+  });
+
   // Control Center: Cost Guard & Privacy
-  router.post('/control/cost-guard', (req, res) => {
+  router.post('/control/cost-guard', rateLimit('control', 15, 60_000), (req, res) => {
     const allowPaidModels = typeof req.body?.allowPaidModels === 'boolean' ? req.body.allowPaidModels : undefined;
     const dailyFreeCallsLimit =
       typeof req.body?.dailyFreeCallsLimit === 'number' ? req.body.dailyFreeCallsLimit : undefined;
     const costGuard = updateCostGuard({ allowPaidModels, dailyFreeCallsLimit });
+    const db = loadDb();
+    const creditLedger = buildCreditLedgerState(db);
     res.json({
       costGuard,
+      creditLedger,
       capabilities: buildCapabilitiesMatrix(costGuard),
+      modelCatalog: buildModelCatalog(costGuard, creditLedger),
     });
   });
 
-  router.post('/control/purge-local', (_req, res) => {
+  router.post('/control/purge-local', rateLimit('control', 5, 60_000), (req, res) => {
+    if (req.body?.confirmPurge !== 'HAPUS_SEMUA_DATA_LOKAL') {
+      res.status(400).json({
+        error: 'Konfirmasi eksplisit (confirmPurge) diperlukan untuk menghapus semua data lokal.',
+      });
+      return;
+    }
+
     purgeUserMediaAndHistory();
     const db = loadDb();
+    const creditLedger = buildCreditLedgerState(db);
     res.json({
       references: db.references,
       projects: db.projects,
       jobs: db.jobs,
       downloads: db.downloads,
+      photoGallery: db.photoGallery ?? [],
       costGuard: db.costGuard,
+      creditLedger,
       capabilities: buildCapabilitiesMatrix(db.costGuard),
+      modelCatalog: buildModelCatalog(db.costGuard, creditLedger),
     });
   });
 

@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildModelCatalog,
   checkSceneContinuity,
   clampClipWindow,
   cuesToSrt,
+  directSmartAI,
+  duplicateScene,
   evaluateCostGuard,
   formatSrtTimestamp,
   matchReferencesForPrompt,
@@ -19,7 +22,7 @@ import {
   pushRoute,
   routeToHash,
 } from './navigation.ts';
-import type { CostGuardState, ReferenceItem, StoryboardScene, ViralMoment } from './types.ts';
+import type { CostGuardState, CreditLedgerState, ReferenceItem, StoryboardScene, ViralMoment } from './types.ts';
 
 const baseGuard: CostGuardState = {
   allowPaidModels: false,
@@ -212,25 +215,114 @@ test('checkSceneContinuity detects short scenes and dense narration', () => {
   assert.ok(issues.some((i) => i.message.includes('padat')));
 });
 
-test('Navigation stack tracks exact previous submenu instead of forcing dashboard reset', () => {
+test('Navigation stack tracks exact previous submenu and maps legacy hashes cleanly', () => {
   let stack = [ROOT_ROUTE];
   assert.equal(isRootRoute(stack[0]), true);
 
-  stack = pushRoute(stack, { tab: 'creative', creativeSubTab: 'audio' });
-  stack = pushRoute(stack, { tab: 'library', creativeSubTab: 'storyboard' });
+  stack = pushRoute(stack, { tab: 'video', videoSubTab: 'audio' });
+  stack = pushRoute(stack, { tab: 'projects', videoSubTab: 'storyboard' });
   assert.equal(stack.length, 3);
 
   const step1 = popRoute(stack);
-  assert.equal(step1.current.tab, 'creative');
-  assert.equal(step1.current.creativeSubTab, 'audio');
+  assert.equal(step1.current.tab, 'video');
+  assert.equal(step1.current.videoSubTab, 'audio');
 
   const step2 = popRoute(step1.nextStack);
   assert.equal(isRootRoute(step2.current), true);
 
-  const hash = routeToHash({ tab: 'creative', creativeSubTab: 'editor' });
+  const hash = routeToHash({ tab: 'video', videoSubTab: 'editor' });
   assert.deepEqual(hashToRoute(hash), {
-    tab: 'creative',
-    creativeSubTab: 'editor',
+    tab: 'video',
+    videoSubTab: 'editor',
     viralThumbnailOpen: false,
+    photoEditorOpen: false,
   });
+
+  // Legacy compatibility mapping
+  assert.equal(hashToRoute('#tab=creative').tab, 'video');
+  assert.equal(hashToRoute('#tab=viral').tab, 'clips');
+  assert.equal(hashToRoute('#tab=library').tab, 'projects');
+  assert.equal(hashToRoute('#tab=control').tab, 'settings');
+});
+
+test('Smart AI Director enforces modality compatibility, Free Guard Rp 0, and non-negative estimates', () => {
+  const ledger: CreditLedgerState = {
+    freeQuotaUnit: 'request',
+    freeQuotaRemaining: 95,
+    freeQuotaLimit: 100,
+    promoCreditsRemaining: 0,
+    promoCreditsStatus: 'unverified',
+    apocalInternalCredits: 950,
+    localProcessingCostRp: 0,
+    resetScheduleLabel: 'Reset harian',
+    transactions: [],
+  };
+
+  const catalog = buildModelCatalog(baseGuard, ledger);
+  assert.ok(catalog.some((m) => m.id === 'gemini-omni-1.2-flash' && m.integrationStatus === 'UNAVAILABLE'));
+  assert.ok(catalog.some((m) => m.id === 'ffmpeg-local-x264' && m.integrationStatus === 'ACTIVE'));
+
+  // Smart photo local edit uses 0 quota
+  const localPlan = directSmartAI({
+    studio: 'photo',
+    task: 'image-edit-local',
+    prompt: 'Poster promo pagi',
+    selectionMode: 'smart',
+    costGuard: baseGuard,
+    creditLedger: ledger,
+  });
+  assert.equal(localPlan.allowed, true);
+  assert.equal(localPlan.estimatedUsage, 0);
+  assert.equal(localPlan.selectedModel.id, 'html5-canvas-compositor');
+
+  // Paid AI image blocked in Rp 0 mode with no paid fallback
+  const paidBlocked = directSmartAI({
+    studio: 'photo',
+    task: 'ai-image-gen',
+    prompt: 'Potret studio',
+    selectionMode: 'smart',
+    costGuard: baseGuard,
+    creditLedger: ledger,
+  });
+  assert.equal(paidBlocked.allowed, false);
+  assert.equal(paidBlocked.fallbackModel, undefined);
+  assert.ok(paidBlocked.remainingAfter >= 0);
+
+  // Manual incompatible cross-studio model rejected cleanly
+  const wrongStudio = directSmartAI({
+    studio: 'clips',
+    task: 'video-understanding',
+    prompt: 'Analisa video',
+    selectionMode: 'manual',
+    manualModelId: 'gemini-3.1-flash-lite-image',
+    costGuard: { ...baseGuard, allowPaidModels: true },
+    creditLedger: ledger,
+  });
+  assert.equal(wrongStudio.allowed, false);
+  assert.match(wrongStudio.reason, /tidak mendukung/i);
+});
+
+test('duplicateScene copies scene safely and renumbers scenes cleanly', () => {
+  const scenes: StoryboardScene[] = [
+    {
+      id: 's1',
+      sceneNumber: 1,
+      title: 'Pembuka',
+      visualPrompt: 'Kopi panas',
+      motionInstruction: 'zoom-in',
+      narration: 'Selamat pagi',
+      cameraAngle: 'Close up',
+      lightingMood: 'Hangat',
+      durationSec: 4,
+      colorHex: '#111111',
+      referenceImageUrl: '/kopi.jpg',
+      transition: 'fade',
+    },
+  ];
+  const duplicated = duplicateScene(scenes, 0);
+  assert.equal(duplicated.length, 2);
+  assert.equal(duplicated[1].sceneNumber, 2);
+  assert.notEqual(duplicated[1].id, duplicated[0].id);
+  assert.match(duplicated[1].title, /\(Salinan\)/);
+  assert.equal(duplicated[1].referenceImageUrl, '/kopi.jpg');
 });

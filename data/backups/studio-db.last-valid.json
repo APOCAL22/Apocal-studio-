@@ -1,0 +1,305 @@
+{
+  "references": [
+    {
+      "id": "ref_maya_karakter",
+      "name": "Maya — Presenter Studio",
+      "category": "karakter",
+      "description": "Perempuan Indonesia muda mengenakan jaket linen zaitun dan kaus krem di studio cahaya alami.",
+      "consistencyNotes": "Pertahankan warna jaket zaitun, ekspresi ramah, rambut sebahu bergelombang, dan pencahayaan hangat.",
+      "tags": [
+        "maya",
+        "presenter",
+        "karakter",
+        "ramah",
+        "studio",
+        "edukasi"
+      ],
+      "imageUrl": "/src/assets/images/ref_character_maya_1796001770100.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    },
+    {
+      "id": "ref_kopi_jakarta",
+      "name": "Kafe Pagi Jakarta",
+      "category": "lokasi",
+      "description": "Barista menyeduh kopi pour-over di meja kayu jati dekat jendela saat hujan pagi di Jakarta.",
+      "consistencyNotes": "Pertahankan nuansa kayu hangat, uap kopi, tetesan hujan di kaca, dan gaya dokumenter 35mm.",
+      "tags": [
+        "kopi",
+        "barista",
+        "jakarta",
+        "hujan",
+        "kafe",
+        "pagi"
+      ],
+      "imageUrl": "/src/assets/images/preset_coffee_jakarta_1796001770380.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    },
+    {
+      "id": "ref_produk_serum",
+      "name": "Serum Botani Amber",
+      "category": "produk",
+      "description": "Botol kaca serum amber dengan pipet hitam di atas batu travertine pucat dan daun hijau segar.",
+      "consistencyNotes": "Jaga bentuk botol amber tanpa label teks, bayangan jendela lembut, dan aksen daun alami.",
+      "tags": [
+        "produk",
+        "skincare",
+        "serum",
+        "botol",
+        "alami",
+        "iklan"
+      ],
+      "imageUrl": "/src/assets/images/ref_product_skincare_1796001770034.jpg",
+      "createdAt": "2026-11-30T02:12:36.951Z"
+    }
+  ],
+  "projects": [
+    {
+      "id": "plan_manual_1796012897944",
+      "title": "Storyboard Foto Kustom",
+      "mode": "creative",
+      "prompt": "Storyboard Foto Kustom",
+      "plan": {
+        "id": "plan_manual_1796012897944",
+        "title": "Storyboard Foto Kustom",
+        "summary": "Storyboard manual dengan foto, gerakan kamera, narasi, dan subtitle per adegan.",
+        "targetFormat": "9:16",
+        "mood": "Autentik dan jelas",
+        "musicDirection": "Musik latar lembut",
+        "hookSuggestion": "Tarik perhatian penonton dalam 3 detik pertama.",
+        "captionSuggestion": "Dibuat di APOCAL STUDIO.",
+        "hashtags": [
+          "#ApocalStudio"
+        ],
+        "narrationScript": "Selamat datang di karya studio terbaru kami.",
+        "scenes": [
+          {
+            "id": "sc_1796012897944_1",
+            "sceneNumber": 1,
+            "title": "Adegan 1",
+            "visualPrompt": "Foto pembuka utama dengan zoom perlahan.",
+            "motionInstruction": "zoom-in",
+            "narration": "Adegan pembuka.",
+            "subtitleText": "Adegan pembuka.",
+            "cameraAngle": "Medium shot",
+            "lightingMood": "Hangat alami",
+            "durationSec": 4,
+            "colorHex": "#1E293B",
+            "referenceId": "ref_maya_karakter",
+            "referenceImageUrl": "/src/assets/images/ref_character_maya_1796001770100.jpg",
+            "transition": "fade"
+          }
+        ],
+        "matchedReferenceIds": [
+          "ref_maya_karakter"
+        ],
+        "continuityIssues": [],
+        "qualityNotes": [
+          "Storyboard manual siap diisi foto unggahan atau referensi."
+        ],
+        "modelUsed": "manual-storyboard",
+        "capabilityStatus": "WORKING",
+        "createdAt": "2026-11-30T04:28:17.944Z"
+      },
+      "videoInfo": {
+        "id": "vid_demo_df923b",
+        "filename": "contoh_viral_demo_1796012920011.mp4",
+        "originalName": "Contoh_Video_Edukasi_Konten.mp4 (DEMO)",
+        "url": "/api/media/uploads/contoh_viral_demo_1796012920011.mp4",
+        "durationSec": 14,
+        "width": 1280,
+        "height": 720,
+        "fps": 25,
+        "hasAudio": true,
+        "sizeBytes": 150222,
+        "meanVolumeDb": -39.5,
+        "maxVolumeDb": -35.9,
+        "audioRecommendation": "Volume suara agak pelan; disarankan normalisasi audio otomatis saat ekspor.",
+        "isDemoSample": true,
+        "uploadedAt": "2026-11-30T04:28:41.177Z"
+      },
+      "viralAnalysis": {
+        "id": "ana_manual_1796012939569",
+        "videoId": "vid_demo_df923b",
+        "transcript": "Klip dipotong secara manual.",
+        "cues": [
+          {
+            "id": "manual_cue",
+            "startSec": 0,
+            "endSec": 8,
+            "text": "Klip Pilihan Saya"
+          }
+        ],
+        "moments": [
+          {
+            "id": "manual_m1",
+            "startSec": 0,
+            "endSec": 8,
+            "category": "informatif",
+            "title": "Klip Pilihan Saya",
+            "reason": "Potongan manual oleh pengguna",
+            "hookLine": "Klip Pilihan Saya",
+            "captionLine": "",
+            "emotionalPull": 7,
+            "clarityScore": 7
+          }
+        ],
+        "candidates": [
+          {
+            "id": "manual_1796012933943",
+            "rank": 1,
+            "engagementEstimate": "Sedang",
+            "recommendedTitle": "Klip Pilihan Saya",
+            "recommendedCaption": "Klip Pilihan Saya",
+            "hashtags": [
+              "#ApocalStudio"
+            ],
+            "selected": true,
+            "moment": {
+              "id": "manual_m1",
+              "startSec": 0,
+              "endSec": 8,
+              "category": "informatif",
+              "title": "Klip Pilihan Saya",
+              "reason": "Potongan manual oleh pengguna",
+              "hookLine": "Klip Pilihan Saya",
+              "captionLine": "",
+              "emotionalPull": 7,
+              "clarityScore": 7
+            },
+            "exportedUrl": "/api/media/exports/klip_1_9x16_1796012934091_0.mp4",
+            "thumbnailUrl": "/api/media/thumbnails/thumb_klip_1_1796012939375_0.jpg",
+            "srtUrl": "/api/media/exports/klip_1_1796012934090_0.srt"
+          }
+        ],
+        "hookSuggestions": [],
+        "titleSuggestions": [
+          "Klip Pilihan Saya"
+        ],
+        "captionSuggestions": [
+          "Klip Pilihan Saya"
+        ],
+        "audioSummary": "Volume suara agak pelan; disarankan normalisasi audio otomatis saat ekspor.",
+        "modelUsed": "ffmpeg-local-x264",
+        "capabilityStatus": "WORKING",
+        "createdAt": "2026-11-30T04:28:59.569Z"
+      },
+      "updatedAt": "2026-11-30T04:29:00.814Z"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "job_04c01887",
+      "title": "Ekspor Batch 1 Klip (9:16)",
+      "type": "viral-export",
+      "status": "completed",
+      "progress": 100,
+      "detail": "1 klip siap diputar & diunduh.",
+      "capabilityStatus": "WORKING",
+      "createdAt": "2026-11-30T04:28:54.089Z",
+      "updatedAt": "2026-11-30T04:28:59.566Z",
+      "outputUrl": "/api/media/exports/klip_1_9x16_1796012934091_0.mp4"
+    },
+    {
+      "id": "job_cdbc17bb",
+      "title": "Foto AI (text-to-image): Kopi",
+      "type": "photo-gen",
+      "studio": "photo",
+      "modelUsed": "gemini-3.1-flash-lite-image",
+      "status": "failed",
+      "progress": 100,
+      "detail": "Fitur ini memerlukan model berbayar dan diblokir oleh Free Guard agar tidak menimbulkan biaya tanpa persetujuan.",
+      "capabilityStatus": "NEEDS_CONFIGURATION",
+      "createdAt": "2026-11-30T04:26:37.815Z",
+      "updatedAt": "2026-11-30T04:26:37.817Z",
+      "error": "Fitur ini memerlukan model berbayar dan diblokir oleh Free Guard agar tidak menimbulkan biaya tanpa persetujuan."
+    },
+    {
+      "id": "job_670df4e6",
+      "title": "Foto AI (text-to-image): Kopi",
+      "type": "photo-gen",
+      "studio": "photo",
+      "modelUsed": "gemini-3.1-flash-lite-image",
+      "status": "failed",
+      "progress": 100,
+      "detail": "Fitur ini memerlukan model berbayar dan diblokir oleh Free Guard agar tidak menimbulkan biaya tanpa persetujuan.",
+      "capabilityStatus": "NEEDS_CONFIGURATION",
+      "createdAt": "2026-11-30T04:26:03.365Z",
+      "updatedAt": "2026-11-30T04:26:03.367Z",
+      "error": "Fitur ini memerlukan model berbayar dan diblokir oleh Free Guard agar tidak menimbulkan biaya tanpa persetujuan."
+    }
+  ],
+  "downloads": [
+    {
+      "name": "thumb_klip_1_1796012939375_0.jpg",
+      "kind": "image",
+      "url": "/api/media/thumbnails/thumb_klip_1_1796012939375_0.jpg",
+      "mimeType": "image/jpeg",
+      "sizeLabel": "27 KB",
+      "sourceLabel": "Thumbnail Klip #1",
+      "id": "dl_c9480b4223",
+      "createdAt": "2026-11-30T04:28:59.564Z"
+    },
+    {
+      "name": "klip_1_9x16_1796012934091_0.mp4",
+      "kind": "video",
+      "url": "/api/media/exports/klip_1_9x16_1796012934091_0.mp4",
+      "mimeType": "video/mp4",
+      "sizeLabel": "45 KB",
+      "sourceLabel": "Klip Viral #1 (9:16)",
+      "id": "dl_7b59e1dc93",
+      "createdAt": "2026-11-30T04:28:59.563Z"
+    },
+    {
+      "name": "klip_1_1796012934090_0.srt",
+      "kind": "subtitle",
+      "url": "/api/media/exports/klip_1_1796012934090_0.srt",
+      "mimeType": "application/x-subrip",
+      "sizeLabel": "1 KB",
+      "sourceLabel": "Subtitle Klip #1",
+      "id": "dl_470769ef45",
+      "createdAt": "2026-11-30T04:28:54.091Z"
+    },
+    {
+      "name": "foto_kanvas_9x16_1796012879071.png",
+      "kind": "image",
+      "url": "/api/media/thumbnails/foto_kanvas_9x16_1796012879071.png",
+      "mimeType": "image/png",
+      "sizeLabel": "931 KB",
+      "sourceLabel": "Foto Studio (edit-image)",
+      "studio": "photo",
+      "id": "dl_32ac688090",
+      "createdAt": "2026-11-30T04:27:59.074Z"
+    }
+  ],
+  "costGuard": {
+    "allowPaidModels": false,
+    "dailyFreeCallsLimit": 120,
+    "dailyFreeCallsUsed": 0,
+    "maxUploadMb": 150,
+    "lastResetDate": "2026-11-30",
+    "geminiKeyConfigured": true
+  },
+  "photoGallery": [
+    {
+      "title": "Edit Warna & Crop",
+      "prompt": "Kopi Pagi",
+      "mode": "edit-image",
+      "aspectRatio": "9:16",
+      "imageUrl": "/api/media/thumbnails/foto_kanvas_9x16_1796012879071.png",
+      "sourceImageUrl": "/src/assets/images/ref_character_maya_1796001770100.jpg",
+      "referenceIds": [],
+      "modelUsed": "html5-canvas-compositor",
+      "providerName": "HTML5 Canvas Lokal (Rp 0)",
+      "isLocalProcessing": true,
+      "version": 1,
+      "id": "pic_3e9b331192",
+      "createdAt": "2026-11-30T04:27:59.072Z"
+    }
+  ],
+  "creditTransactions": [],
+  "auth": {
+    "passcodeHash": "6916a196b382f8b57dfec6590e3d18903a680cdd1c44d1a743ade37aae8aefc0695529d7ceb96271dd1916c195335e39025f79c01f9f9087c72ec66d5f6674a9",
+    "passcodeSalt": "cd203208af2627e7f44e2eee16f29fad",
+    "updatedAt": "2026-11-30T04:26:03.201Z"
+  }
+}

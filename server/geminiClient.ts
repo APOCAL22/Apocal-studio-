@@ -6,16 +6,51 @@ import type {
   MotionInstruction,
   ReferenceItem,
   StoryboardScene,
+  StudioTarget,
   SubtitleCue,
   ViralMoment,
 } from '../src/shared/types.ts';
 import {
   checkSceneContinuity,
   clampClipWindow,
-  evaluateCostGuard,
   matchReferencesForPrompt,
 } from '../src/shared/studioLogic.ts';
-import { incrementFreeCallUsage, loadDb, resolveAssetOrMediaPath } from './storage.ts';
+import {
+  refundQuotaSlot,
+  reserveQuotaSlot,
+  resolveAssetOrMediaPath,
+  settleQuotaSlot,
+} from './storage.ts';
+
+async function withQuotaTransaction<T>(
+  meta: {
+    isPaidCall: boolean;
+    studio: StudioTarget;
+    operation: string;
+    model: string;
+  },
+  fn: () => Promise<{ result: T; tokenCount?: number }>
+): Promise<T> {
+  const reservation = await reserveQuotaSlot(meta.isPaidCall, {
+    studio: meta.studio,
+    operation: meta.operation,
+    model: meta.model,
+    provider: meta.isPaidCall ? 'Google Gemini API (Berbayar)' : 'Google Gemini API',
+    unit: 'request',
+  });
+  if (!reservation.allowed) {
+    throw new Error(reservation.reason);
+  }
+  try {
+    const { result, tokenCount } = await fn();
+    await settleQuotaSlot(reservation.transactionId, tokenCount);
+    return result;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Eksekusi gagal.';
+    await refundQuotaSlot(reservation.transactionId, `Refund otomatis: ${reason.slice(0, 120)}`);
+    throw err;
+  }
+}
 
 function getClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -100,13 +135,15 @@ export async function generateCreativeDirectorPlan(params: {
   selectedReferenceId?: string;
   references: ReferenceItem[];
 }): Promise<CreativePlan> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'video',
+      operation: 'Sutradara Storyboard & Naskah AI',
+      model: 'gemini-4-hydrogen',
+    },
+    async () => {
+      const ai = getClient();
   const matchedRefs = matchReferencesForPrompt(params.prompt, params.references);
   const explicitRef = params.selectedReferenceId
     ? params.references.find((r) => r.id === params.selectedReferenceId)
@@ -214,7 +251,6 @@ Hasilkan rencana lengkap dalam bahasa Indonesia yang natural dan mudah dipahami 
     },
   }));
 
-  incrementFreeCallUsage();
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     title?: string;
     summary?: string;
@@ -257,62 +293,74 @@ Hasilkan rencana lengkap dalam bahasa Indonesia yang natural dan mudah dipahami 
 
   const continuityIssues = checkSceneContinuity(scenes);
 
+  const totalTokens = response.usageMetadata?.totalTokenCount;
   return {
-    id: `plan_${Date.now()}`,
-    title: parsed.title || 'Proyek Kreatif Baru',
-    summary: parsed.summary || 'Rencana produksi video kreatif.',
-    targetFormat: params.aspectRatio,
-    mood: parsed.mood || 'Hangat dan autentik',
-    musicDirection: parsed.musicDirection || 'Akustik santai tempo sedang',
-    hookSuggestion: parsed.hookSuggestion || '',
-    captionSuggestion: parsed.captionSuggestion || '',
-    hashtags: parsed.hashtags ?? ['#ApocalStudio', '#KontenKreatif'],
-    narrationScript:
-      parsed.narrationScript || scenes.map((s) => s.narration).filter(Boolean).join(' '),
-    scenes,
-    matchedReferenceIds: activeRefs.map((r) => r.id),
-    continuityIssues,
-    qualityNotes: parsed.qualityNotes ?? ['Kontinuitas warna dan ritme kalimat siap dirender.'],
-    modelUsed,
-    capabilityStatus: 'WORKING',
-    createdAt: new Date().toISOString(),
+    tokenCount: totalTokens,
+    result: {
+      id: `plan_${Date.now()}`,
+      title: parsed.title || 'Proyek Kreatif Baru',
+      summary: parsed.summary || 'Rencana produksi video kreatif.',
+      targetFormat: params.aspectRatio,
+      mood: parsed.mood || 'Hangat dan autentik',
+      musicDirection: parsed.musicDirection || 'Akustik santai tempo sedang',
+      hookSuggestion: parsed.hookSuggestion || '',
+      captionSuggestion: parsed.captionSuggestion || '',
+      hashtags: parsed.hashtags ?? ['#ApocalStudio', '#KontenKreatif'],
+      narrationScript:
+        parsed.narrationScript || scenes.map((s) => s.narration).filter(Boolean).join(' '),
+      scenes,
+      matchedReferenceIds: activeRefs.map((r) => r.id),
+      continuityIssues,
+      qualityNotes: parsed.qualityNotes ?? ['Kontinuitas warna dan ritme kalimat siap dirender.'],
+      modelUsed,
+      capabilityStatus: 'WORKING',
+      createdAt: new Date().toISOString(),
+    },
   };
+    }
+  );
 }
 
 export async function enhanceCreativePrompt(prompt: string): Promise<{
   enhancedPrompt: string;
   modelUsed: string;
 }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
-  const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
-    model,
-    contents: `Perjelas dan perkaya ide konten video pendek berikut dalam bahasa Indonesia agar lebih visual, memiliki alur pembuka-isi-penutup, suasana pencahayaan, dan gaya narasi yang jelas. Pertahankan maksud asli pengguna dan tulis sebagai 1 paragraf siap pakai (maksimal 90 kata):
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'shared',
+      operation: 'Peningkat Prompt (AI)',
+      model: 'gemini-4-hydrogen',
+    },
+    async () => {
+      const ai = getClient();
+      const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
+        model,
+        contents: `Perjelas dan perkaya ide konten kreatif berikut dalam bahasa Indonesia agar lebih visual, memiliki pencahayaan dan sudut pandang kamera yang jelas. Pertahankan maksud asli pengguna dan tulis sebagai 1 paragraf siap pakai (maksimal 90 kata):
 
 Ide asli: "${prompt}"`,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        required: ['enhancedPrompt'],
-        properties: {
-          enhancedPrompt: { type: Type.STRING },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ['enhancedPrompt'],
+            properties: {
+              enhancedPrompt: { type: Type.STRING },
+            },
+          },
         },
-      },
-    },
-  }));
+      }));
 
-  incrementFreeCallUsage();
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as { enhancedPrompt?: string };
-  return {
-    enhancedPrompt: (parsed.enhancedPrompt || prompt).trim(),
-    modelUsed,
-  };
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as { enhancedPrompt?: string };
+      return {
+        tokenCount: response.usageMetadata?.totalTokenCount,
+        result: {
+          enhancedPrompt: (parsed.enhancedPrompt || prompt).trim(),
+          modelUsed,
+        },
+      };
+    }
+  );
 }
 
 export async function reviseCreativePlan(params: {
@@ -320,13 +368,15 @@ export async function reviseCreativePlan(params: {
   instruction: string;
   references: ReferenceItem[];
 }): Promise<CreativePlan> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'video',
+      operation: 'Revisi Cerdas Storyboard',
+      model: 'gemini-4-hydrogen',
+    },
+    async () => {
+      const ai = getClient();
   const compactScenes = params.plan.scenes.map((s) => ({
     sceneNumber: s.sceneNumber,
     title: s.title,
@@ -396,7 +446,6 @@ Nilai transition harus salah satu dari: fade, cut, zoom.`,
     },
   }));
 
-  incrementFreeCallUsage();
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     title?: string;
     summary?: string;
@@ -433,18 +482,23 @@ Nilai transition harus salah satu dari: fade, cut, zoom.`,
     });
 
   return {
-    ...params.plan,
-    title: parsed.title || params.plan.title,
-    summary: parsed.summary || params.plan.summary,
-    mood: parsed.mood || params.plan.mood,
-    hookSuggestion: parsed.hookSuggestion || params.plan.hookSuggestion,
-    narrationScript:
-      parsed.narrationScript || nextScenes.map((s) => s.narration).filter(Boolean).join(' '),
-    scenes: nextScenes,
-    continuityIssues: checkSceneContinuity(nextScenes),
-    modelUsed,
-    capabilityStatus: 'WORKING',
+    tokenCount: response.usageMetadata?.totalTokenCount,
+    result: {
+      ...params.plan,
+      title: parsed.title || params.plan.title,
+      summary: parsed.summary || params.plan.summary,
+      mood: parsed.mood || params.plan.mood,
+      hookSuggestion: parsed.hookSuggestion || params.plan.hookSuggestion,
+      narrationScript:
+        parsed.narrationScript || nextScenes.map((s) => s.narration).filter(Boolean).join(' '),
+      scenes: nextScenes,
+      continuityIssues: checkSceneContinuity(nextScenes),
+      modelUsed,
+      capabilityStatus: 'WORKING',
+    },
   };
+    }
+  );
 }
 
 export async function generateNarrationAudio(params: {
@@ -453,94 +507,106 @@ export async function generateNarrationAudio(params: {
   style: string;
   dualSpeaker?: boolean;
 }): Promise<{ wavBuffer: Buffer; modelUsed: string }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY belum tersedia di server. Silakan atur melalui panel Secrets.');
-  }
-  const aiBeta = new GoogleGenAI({
-    apiKey,
-    apiVersion: 'v1beta',
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
   const model = params.dualSpeaker ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-
-  const response = await withRetry(() =>
-    aiBeta.models.generateContent({
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'video',
+      operation: params.dualSpeaker ? 'Voice Over Dual-Speaker' : 'Voice Over Narasi AI',
       model,
-      contents: [
-        {
-          role: 'user',
-          parts: [
+    },
+    async () => {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+        throw new Error('GEMINI_API_KEY belum tersedia di server. Silakan atur melalui panel Secrets.');
+      }
+      const aiBeta = new GoogleGenAI({
+        apiKey,
+        apiVersion: 'v1beta',
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const response = await withRetry(() =>
+        aiBeta.models.generateContent({
+          model,
+          contents: [
             {
-              text: `${params.style ? `[Gaya: ${params.style}] ` : ''}${params.text.slice(0, 2200)}`,
+              role: 'user',
+              parts: [
+                {
+                  text: `${params.style ? `[Gaya: ${params.style}] ` : ''}${params.text.slice(0, 2200)}`,
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: params.voiceName || 'Kore' },
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: params.voiceName || 'Kore' },
+              },
+            },
           },
-        },
-      },
-    })
-  );
+        })
+      );
 
-  incrementFreeCallUsage();
-  const base64Audio = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData?.data;
-  if (!base64Audio) {
-    throw new Error('Model TTS tidak mengembalikan data audio.');
-  }
-  return {
-    wavBuffer: Buffer.from(base64Audio, 'base64'),
-    modelUsed: model,
-  };
+      const base64Audio = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData?.data;
+      if (!base64Audio) {
+        throw new Error('Model TTS tidak mengembalikan data audio.');
+      }
+      return {
+        tokenCount: response.usageMetadata?.totalTokenCount,
+        result: {
+          wavBuffer: Buffer.from(base64Audio, 'base64'),
+          modelUsed: model,
+        },
+      };
+    }
+  );
 }
 
 export async function transcribeAudioFile(params: {
   filePath: string;
   mimeType: string;
 }): Promise<{ transcript: string; modelUsed: string }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
-  const base64Audio = fs.readFileSync(params.filePath).toString('base64');
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'clips',
+      operation: 'Transkripsi Audio/Video',
       model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: params.mimeType,
-              data: base64Audio,
-            },
+    },
+    async () => {
+      const ai = getClient();
+      const base64Audio = fs.readFileSync(params.filePath).toString('base64');
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: params.mimeType,
+                  data: base64Audio,
+                },
+              },
+              {
+                text: 'Transkripsikan audio ini secara akurat dalam bahasa aslinya (utamakan bahasa Indonesia bila berbahasa Indonesia). Sertakan tanda baca yang rapi.',
+              },
+            ],
           },
-          {
-            text: 'Transkripsikan audio ini secara akurat dalam bahasa aslinya (utamakan bahasa Indonesia bila berbahasa Indonesia). Sertakan tanda baca yang rapi.',
-          },
-        ],
-      },
-    })
-  );
+        })
+      );
 
-  incrementFreeCallUsage();
-  return {
-    transcript: (response.text ?? '').trim(),
-    modelUsed: 'gemini-3.5-transcribe',
-  };
+      return {
+        tokenCount: response.usageMetadata?.totalTokenCount,
+        result: {
+          transcript: (response.text ?? '').trim(),
+          modelUsed: 'gemini-3.5-transcribe',
+        },
+      };
+    }
+  );
 }
 
 export async function analyzeVideoForViralClips(params: {
@@ -556,14 +622,16 @@ export async function analyzeVideoForViralClips(params: {
   captionSuggestions: string[];
   modelUsed: string;
 }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
-  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'clips',
+      operation: 'Analisis Momen Klip Video',
+      model: 'gemini-4-hydrogen',
+    },
+    async () => {
+      const ai = getClient();
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
   for (const frame of params.frameJpgPaths.slice(0, 6)) {
     if (fs.existsSync(frame.path)) {
@@ -646,7 +714,6 @@ Buat juga subtitle cues berbahasa Indonesia yang sinkron, 4 saran hook 3 detik p
     },
   }));
 
-  incrementFreeCallUsage();
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     hookSuggestions?: string[];
     titleSuggestions?: string[];
@@ -685,120 +752,184 @@ Buat juga subtitle cues berbahasa Indonesia yang sinkron, 4 saran hook 3 detik p
   })).filter((c) => c.text.length > 0);
 
   return {
-    cues,
-    moments,
-    hookSuggestions: parsed.hookSuggestions ?? [],
-    titleSuggestions: parsed.titleSuggestions ?? [],
-    captionSuggestions: parsed.captionSuggestions ?? [],
-    modelUsed,
+    tokenCount: response.usageMetadata?.totalTokenCount,
+    result: {
+      cues,
+      moments,
+      hookSuggestions: parsed.hookSuggestions ?? [],
+      titleSuggestions: parsed.titleSuggestions ?? [],
+      captionSuggestions: parsed.captionSuggestions ?? [],
+      modelUsed,
+    },
   };
+    }
+  );
 }
 
 export async function chatWithAssistant(params: {
   message: string;
   activeTab: string;
-}): Promise<{ reply: string; suggestedTab?: 'creative' | 'viral' | 'library' | 'control'; suggestedPrompt?: string }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, false);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-
-  const ai = getClient();
-  const { response } = await generateWithFreeFallback(ai, (model) => ({
-    model,
-    contents: `Pengguna sedang berada di tab "${params.activeTab}" di APOCAL STUDIO.
-Pesan pengguna: "${params.message}"
-Berikan jawaban singkat, hangat, praktis dalam bahasa Indonesia untuk membantu kreator non-teknis. Jika cocok, sarankan tab tujuan (creative, viral, library, control) dan contoh prompt siap pakai.`,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          reply: { type: Type.STRING },
-          suggestedTab: { type: Type.STRING },
-          suggestedPrompt: { type: Type.STRING },
-        },
-      },
+}): Promise<{
+  reply: string;
+  suggestedTab?: 'photo' | 'video' | 'clips' | 'projects' | 'settings';
+  suggestedPrompt?: string;
+}> {
+  return withQuotaTransaction(
+    {
+      isPaidCall: false,
+      studio: 'shared',
+      operation: 'Asisten AI Studio',
+      model: 'gemini-4-hydrogen',
     },
-  }));
+    async () => {
+      const ai = getClient();
+      const { response } = await generateWithFreeFallback(ai, (model) => ({
+        model,
+        contents: `Pengguna sedang berada di tab "${params.activeTab}" di APOCAL STUDIO.
+Pesan pengguna: "${params.message}"
+Berikan jawaban singkat, hangat, praktis dalam bahasa Indonesia untuk membantu kreator non-teknis. Jika cocok, sarankan tab tujuan (photo, video, clips, projects, settings) dan contoh prompt siap pakai.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: { type: Type.STRING },
+              suggestedTab: { type: Type.STRING },
+              suggestedPrompt: { type: Type.STRING },
+            },
+          },
+        },
+      }));
 
-  incrementFreeCallUsage();
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-    reply?: string;
-    suggestedTab?: string;
-    suggestedPrompt?: string;
-  };
-  const validTabs = new Set(['creative', 'viral', 'library', 'control']);
-  return {
-    reply: parsed.reply || 'Siap! Ceritakan saja konten apa yang ingin Anda buat hari ini.',
-    suggestedTab: validTabs.has(String(parsed.suggestedTab))
-      ? (parsed.suggestedTab as 'creative' | 'viral' | 'library' | 'control')
-      : undefined,
-    suggestedPrompt: parsed.suggestedPrompt || undefined,
-  };
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        reply?: string;
+        suggestedTab?: string;
+        suggestedPrompt?: string;
+      };
+      const legacyMap: Record<string, 'photo' | 'video' | 'clips' | 'projects' | 'settings'> = {
+        creative: 'video',
+        viral: 'clips',
+        library: 'projects',
+        control: 'settings',
+      };
+      const mapped = parsed.suggestedTab && legacyMap[parsed.suggestedTab] ? legacyMap[parsed.suggestedTab] : parsed.suggestedTab;
+      const validTabs = new Set(['photo', 'video', 'clips', 'projects', 'settings']);
+      return {
+        tokenCount: response.usageMetadata?.totalTokenCount,
+        result: {
+          reply: parsed.reply || 'Siap! Ceritakan saja foto, video, atau klip apa yang ingin Anda buat hari ini.',
+          suggestedTab: validTabs.has(String(mapped))
+            ? (mapped as 'photo' | 'video' | 'clips' | 'projects' | 'settings')
+            : undefined,
+          suggestedPrompt: parsed.suggestedPrompt || undefined,
+        },
+      };
+    }
+  );
 }
 
-// Gated Paid Adapters (blocked by default unless user explicitly unlocks Cost Guard)
+// Gated Paid Adapters (blocked by default unless user explicitly unlocks Free Guard)
 export async function generatePaidAiImage(params: {
   prompt: string;
   aspectRatio: AspectRatioOption;
-}): Promise<{ base64Data: string; mimeType: string }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, true);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-  const ai = getClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.1-flash-lite-image',
-    contents: { parts: [{ text: params.prompt }] },
-    config: { imageConfig: { aspectRatio: params.aspectRatio } },
-  });
-  for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-    if (part.inlineData?.data) {
-      return {
-        base64Data: part.inlineData.data,
-        mimeType: part.inlineData.mimeType ?? 'image/png',
-      };
+  modelId?: string;
+  referenceImageUrls?: string[];
+}): Promise<{ base64Data: string; mimeType: string; modelUsed: string }> {
+  const chosenModel =
+    params.modelId === 'gemini-nano-banana-2.1' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
+  return withQuotaTransaction(
+    {
+      isPaidCall: true,
+      studio: 'photo',
+      operation: 'Generasi / Edit Foto AI',
+      model: chosenModel,
+    },
+    async () => {
+      const ai = getClient();
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+      for (const imgUrl of (params.referenceImageUrls ?? []).slice(0, 3)) {
+        const resolved = resolveAssetOrMediaPath(imgUrl);
+        if (resolved && fs.existsSync(resolved)) {
+          const lower = resolved.toLowerCase();
+          const mimeType = lower.endsWith('.png')
+            ? 'image/png'
+            : lower.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+          parts.push({
+            inlineData: {
+              mimeType,
+              data: fs.readFileSync(resolved).toString('base64'),
+            },
+          });
+        }
+      }
+      parts.push({ text: params.prompt });
+
+      const response = await ai.models.generateContent({
+        model: chosenModel,
+        contents: { parts },
+        config: { imageConfig: { aspectRatio: params.aspectRatio } },
+      });
+
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          return {
+            tokenCount: response.usageMetadata?.totalTokenCount,
+            result: {
+              base64Data: part.inlineData.data,
+              mimeType: part.inlineData.mimeType ?? 'image/png',
+              modelUsed: chosenModel,
+            },
+          };
+        }
+      }
+      throw new Error('Model gambar tidak mengembalikan hasil visual.');
     }
-  }
-  throw new Error('Model gambar tidak mengembalikan hasil visual.');
+  );
 }
 
 export async function generatePaidLyriaMusic(params: {
   prompt: string;
 }): Promise<{ audioBuffer: Buffer; mimeType: string; lyrics: string }> {
-  const db = loadDb();
-  const guard = evaluateCostGuard(db.costGuard, true);
-  if (!guard.allowed) {
-    throw new Error(guard.reason);
-  }
-  const ai = getClient();
-  const stream = await ai.models.generateContentStream({
-    model: 'lyria-3-clip-preview',
-    contents: params.prompt,
-  });
-  const audioChunks: Buffer[] = [];
-  let lyrics = '';
-  let mimeType = 'audio/mpeg';
-  for await (const chunk of stream) {
-    const parts = chunk.candidates?.[0]?.content?.parts;
-    if (!parts) continue;
-    for (const part of parts) {
-      if (part.inlineData?.data) {
-        if (audioChunks.length === 0 && part.inlineData.mimeType) {
-          mimeType = part.inlineData.mimeType;
+  return withQuotaTransaction(
+    {
+      isPaidCall: true,
+      studio: 'video',
+      operation: 'Generator Musik Lyria AI',
+      model: 'lyria-3-clip-preview',
+    },
+    async () => {
+      const ai = getClient();
+      const stream = await ai.models.generateContentStream({
+        model: 'lyria-3-clip-preview',
+        contents: params.prompt,
+      });
+      const audioChunks: Buffer[] = [];
+      let lyrics = '';
+      let mimeType = 'audio/mpeg';
+      for await (const chunk of stream) {
+        const parts = chunk.candidates?.[0]?.content?.parts;
+        if (!parts) continue;
+        for (const part of parts) {
+          if (part.inlineData?.data) {
+            if (audioChunks.length === 0 && part.inlineData.mimeType) {
+              mimeType = part.inlineData.mimeType;
+            }
+            audioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+          }
+          if (part.text) {
+            lyrics += part.text;
+          }
         }
-        audioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
       }
-      if (part.text) {
-        lyrics += part.text;
+      if (audioChunks.length === 0) {
+        throw new Error('Model Lyria tidak mengembalikan data audio.');
       }
+      return {
+        result: { audioBuffer: Buffer.concat(audioChunks), mimeType, lyrics },
+      };
     }
-  }
-  if (audioChunks.length === 0) {
-    throw new Error('Model Lyria tidak mengembalikan data audio.');
-  }
-  return { audioBuffer: Buffer.concat(audioChunks), mimeType, lyrics };
+  );
 }

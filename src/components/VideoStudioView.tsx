@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Copy,
   Download,
   Eye,
   Film,
@@ -32,26 +33,31 @@ import type {
   CostGuardState,
   CreativePlan,
   CreativeProject,
-  CreativeSubTab,
+  CreditLedgerState,
   DownloadAsset,
   MotionInstruction,
+  ProviderSelectionMode,
   ReferenceItem,
   StoryboardScene,
+  VideoSubTab,
 } from '../shared/types.ts';
 import {
   checkSceneContinuity,
+  duplicateScene,
   matchReferencesForPrompt,
   reorderScenes,
 } from '../shared/studioLogic.ts';
-import { CanvasImageStudio } from './CanvasImageStudio.tsx';
-import { StatusTag } from './StatusTag.tsx';
+import { apiFetch } from '../lib/apiFetch.ts';
+import { ModelSelectorPanel } from './ModelSelectorPanel.tsx';
+import { ModelStatusBadge, StatusTag } from './StatusTag.tsx';
 
-interface CreativeStudioViewProps {
-  subTab: CreativeSubTab;
-  onSubTabChange: (sub: CreativeSubTab) => void;
+interface VideoStudioViewProps {
+  subTab: VideoSubTab;
+  onSubTabChange: (sub: VideoSubTab) => void;
   references: ReferenceItem[];
   downloads: DownloadAsset[];
   costGuard: CostGuardState;
+  creditLedger: CreditLedgerState;
   prompt: string;
   onPromptChange: (val: string) => void;
   activePlan: CreativePlan | null;
@@ -63,7 +69,7 @@ interface CreativeStudioViewProps {
   onSaveProject: (proj: CreativeProject) => void;
   onAssetSaved: (asset: DownloadAsset) => void;
   onRefreshBootstrap: () => void;
-  onNavigateTab: (tab: 'creative' | 'viral' | 'library' | 'control') => void;
+  onNavigateTab: (tab: 'photo' | 'video' | 'clips' | 'projects' | 'settings') => void;
 }
 
 const STARTER_IDEAS = [
@@ -92,12 +98,13 @@ const MOTION_OPTIONS: Array<{ value: MotionInstruction; label: string }> = [
   { value: 'static', label: 'Statis' },
 ];
 
-export function CreativeStudioView({
+export function VideoStudioView({
   subTab,
   onSubTabChange,
   references,
   downloads,
   costGuard,
+  creditLedger,
   prompt,
   onPromptChange,
   activePlan,
@@ -110,7 +117,7 @@ export function CreativeStudioView({
   onAssetSaved,
   onRefreshBootstrap,
   onNavigateTab,
-}: CreativeStudioViewProps) {
+}: VideoStudioViewProps) {
   const [selectedRefId, setSelectedRefId] = useState<string>('');
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [aspectRatio, setAspectRatio] = useState<AspectRatioOption>('9:16');
@@ -118,6 +125,10 @@ export function CreativeStudioView({
   const [voiceName, setVoiceName] = useState<'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr'>('Kore');
   const [dualSpeaker, setDualSpeaker] = useState<boolean>(false);
   const [includeAmbientMusic, setIncludeAmbientMusic] = useState<boolean>(true);
+
+  const [selectionMode, setSelectionMode] = useState<ProviderSelectionMode>('smart');
+  const [manualModelId, setManualModelId] = useState<string>('gemini-4-hydrogen');
+  const [quotaConfirmed, setQuotaConfirmed] = useState<boolean>(true);
 
   const [enhancing, setEnhancing] = useState<boolean>(false);
   const [planning, setPlanning] = useState<boolean>(false);
@@ -134,12 +145,10 @@ export function CreativeStudioView({
   const [transcriptResult, setTranscriptResult] = useState<string>('');
   const [customVoiceText, setCustomVoiceText] = useState<string>('');
 
-  // Phase 3: Separate Image Preview Modal & Reference/AI Picker Modal
   const [previewSceneIdx, setPreviewSceneIdx] = useState<number | null>(null);
   const [pickerSceneIdx, setPickerSceneIdx] = useState<number | null>(null);
   const [pickerPreviewRef, setPickerPreviewRef] = useState<ReferenceItem | null>(null);
 
-  // Basic Video Editor state
   const videoDownloads = downloads.filter((d) => d.kind === 'video');
   const [editorSourceUrl, setEditorSourceUrl] = useState<string>(renderedVideoUrl || '');
   const [editorFile, setEditorFile] = useState<File | null>(null);
@@ -150,10 +159,9 @@ export function CreativeStudioView({
   const [editorProcessing, setEditorProcessing] = useState<boolean>(false);
   const [editorResultUrl, setEditorResultUrl] = useState<string>('');
 
-  // Paid adapter state (strictly gated by Cost Guard)
-  const [paidPrompt, setPaidPrompt] = useState<string>('');
-  const [paidResultUrl, setPaidResultUrl] = useState<string>('');
-  const [paidNotice, setPaidNotice] = useState<string>('');
+  const [paidMusicPrompt, setPaidMusicPrompt] = useState<string>('');
+  const [paidMusicUrl, setPaidMusicUrl] = useState<string>('');
+  const [paidMusicNotice, setPaidMusicNotice] = useState<string>('');
 
   useEffect(() => {
     if (renderedVideoUrl && !editorSourceUrl) {
@@ -211,7 +219,7 @@ export function CreativeStudioView({
     setInfoMsg('');
     setEnhancing(true);
     try {
-      const res = await fetch('/api/creative/enhance-prompt', {
+      const res = await apiFetch('/api/creative/enhance-prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: prompt.trim() }),
@@ -221,7 +229,7 @@ export function CreativeStudioView({
         throw new Error(json.error || 'Gagal memperjelas prompt.');
       }
       onPromptChange(json.enhancedPrompt);
-      setInfoMsg('Ide berhasil diperjelas dan diperkaya oleh Asisten Kreatif.');
+      setInfoMsg('Ide berhasil diperjelas oleh Asisten Kreatif.');
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperjelas prompt.');
@@ -232,14 +240,22 @@ export function CreativeStudioView({
 
   const handleCreatePlan = async () => {
     if (!prompt.trim()) {
-      setErrorMsg('Tuliskan deskripsi konten yang ingin Anda buat terlebih dahulu.');
+      setErrorMsg('Tuliskan ide atau deskripsi video terlebih dahulu.');
+      return;
+    }
+    if (!quotaConfirmed) {
+      setErrorMsg('Centang konfirmasi estimasi kuota AI sebelum menyusun storyboard.');
+      return;
+    }
+    if (selectionMode === 'manual' && manualModelId === 'gemini-omni-1.2-flash') {
+      setErrorMsg('Gemini Omni 1.2 Flash (Video Generatif AI) berstatus UNAVAILABLE di mode Rp 0. Pilih Gemini 4 Hydrogen atau FFmpeg Ken Burns.');
       return;
     }
     setErrorMsg('');
     setInfoMsg('');
     setPlanning(true);
     try {
-      const res = await fetch('/api/creative/plan', {
+      const res = await apiFetch('/api/creative/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -251,18 +267,20 @@ export function CreativeStudioView({
       });
       const json = (await res.json()) as { plan?: CreativePlan; error?: string };
       if (!res.ok || !json.plan) {
-        throw new Error(json.error || 'Gagal menyusun rencana kreatif.');
+        throw new Error(json.error || 'Gagal menyusun storyboard.');
       }
       onPlanChange(json.plan);
       setCustomVoiceText(json.plan.narrationScript);
       onSubTabChange('storyboard');
-      setInfoMsg('Storyboard dan naskah narasi berhasil dibuat.');
+      setInfoMsg('Storyboard, gerakan kamera, dan naskah narasi selesai disusun.');
       onSaveProject({
         id: `proj_${Date.now()}`,
         title: json.plan.title,
         mode: 'creative',
         prompt: prompt.trim(),
         plan: json.plan,
+        referenceIdsUsed: json.plan.matchedReferenceIds,
+        modelsUsed: [json.plan.modelUsed],
         audioUrl: audioUrl || undefined,
         renderedVideoUrl: renderedVideoUrl || undefined,
         updatedAt: new Date().toISOString(),
@@ -284,7 +302,7 @@ export function CreativeStudioView({
     setInfoMsg('');
     setRevising(true);
     try {
-      const res = await fetch('/api/creative/revise-plan', {
+      const res = await apiFetch('/api/creative/revise-plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -299,7 +317,7 @@ export function CreativeStudioView({
       onPlanChange(json.plan);
       setCustomVoiceText(json.plan.narrationScript);
       setRevisionInput('');
-      setInfoMsg('Revisi cerdas berhasil diterapkan sambil menjaga foto setiap adegan.');
+      setInfoMsg('Revisi cerdas diterapkan sambil menjaga foto tiap adegan.');
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Revisi storyboard gagal.');
@@ -314,7 +332,7 @@ export function CreativeStudioView({
     const starter: CreativePlan = {
       id: `plan_manual_${Date.now()}`,
       title: prompt.trim().slice(0, 40) || 'Storyboard Foto Kustom',
-      summary: 'Storyboard manual dengan foto dan pengaturan gerakan per adegan.',
+      summary: 'Storyboard manual dengan foto, gerakan kamera, narasi, dan subtitle per adegan.',
       targetFormat: aspectRatio,
       mood: 'Autentik dan jelas',
       musicDirection: 'Musik latar lembut',
@@ -330,6 +348,7 @@ export function CreativeStudioView({
           visualPrompt: prompt.trim() || 'Foto pembuka utama dengan zoom perlahan.',
           motionInstruction: 'zoom-in',
           narration: prompt.trim() || 'Adegan pembuka.',
+          subtitleText: prompt.trim() || 'Adegan pembuka.',
           cameraAngle: 'Medium shot',
           lightingMood: 'Hangat alami',
           durationSec: 4,
@@ -364,6 +383,7 @@ export function CreativeStudioView({
       visualPrompt: `Adegan ${nextNum} lanjutan cerita.`,
       motionInstruction: nextNum % 2 === 0 ? 'pan-right' : 'zoom-in',
       narration: '',
+      subtitleText: '',
       cameraAngle: 'Medium shot',
       lightingMood: 'Hangat alami',
       durationSec: 4,
@@ -376,7 +396,22 @@ export function CreativeStudioView({
       scenes: nextScenes,
       continuityIssues: checkSceneContinuity(nextScenes),
     });
-    setInfoMsg(`Adegan ${nextNum} ditambahkan. Pilih atau unggah foto untuk adegan tersebut.`);
+    setInfoMsg(`Adegan ${nextNum} ditambahkan.`);
+  };
+
+  const handleDuplicateScene = (idx: number) => {
+    if (!activePlan) return;
+    if (activePlan.scenes.length >= 8) {
+      setErrorMsg('Maksimal 8 adegan per video agar proses render tetap stabil.');
+      return;
+    }
+    const nextScenes = duplicateScene(activePlan.scenes, idx);
+    onPlanChange({
+      ...activePlan,
+      scenes: nextScenes,
+      continuityIssues: checkSceneContinuity(nextScenes),
+    });
+    setInfoMsg(`Adegan ${idx + 1} berhasil diduplikasi.`);
   };
 
   const handleDeleteScene = (idx: number) => {
@@ -418,21 +453,15 @@ export function CreativeStudioView({
     try {
       const form = new FormData();
       form.append('image', file);
-      const res = await fetch('/api/creative/upload-scene-image', {
-        method: 'POST',
-        body: form,
-      });
+      const res = await apiFetch('/api/creative/upload-scene-image', { method: 'POST', body: form });
       const json = (await res.json()) as { imageUrl?: string; error?: string };
       if (!res.ok || !json.imageUrl) {
         throw new Error(json.error || 'Gagal mengunggah foto adegan.');
       }
-      updateSceneField(sceneIdx, {
-        referenceImageUrl: json.imageUrl,
-        referenceId: undefined,
-      });
-      setInfoMsg(`Foto berhasil dipasang ke Adegan ${sceneIdx + 1}.`);
+      updateSceneField(sceneIdx, { referenceImageUrl: json.imageUrl, referenceId: undefined });
+      setInfoMsg(`Foto dipasang ke Adegan ${sceneIdx + 1}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunggah foto adegan.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunggah foto.');
     } finally {
       setUploadingSceneIdx(null);
     }
@@ -465,7 +494,7 @@ export function CreativeStudioView({
     setInfoMsg('');
     setVoicing(true);
     try {
-      const res = await fetch('/api/creative/voice', {
+      const res = await apiFetch('/api/creative/voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -481,7 +510,7 @@ export function CreativeStudioView({
       }
       onAudioUrlChange(json.audioUrl);
       if (json.asset) onAssetSaved(json.asset);
-      setInfoMsg('Audio narasi WAV selesai dibuat dan siap dipakai di video.');
+      setInfoMsg('Audio narasi WAV selesai dibuat.');
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghasilkan audio narasi.');
@@ -501,6 +530,7 @@ export function CreativeStudioView({
             visualPrompt: prompt || 'Karya APOCAL STUDIO',
             motionInstruction: 'zoom-in',
             narration: prompt || 'Dibuat di APOCAL STUDIO',
+            subtitleText: prompt || 'Dibuat di APOCAL STUDIO',
             cameraAngle: 'Medium',
             lightingMood: 'Hangat',
             durationSec: 4,
@@ -516,11 +546,11 @@ export function CreativeStudioView({
     setInfoMsg('');
     setRendering(true);
     try {
-      const res = await fetch('/api/creative/render-video', {
+      const res = await apiFetch('/api/creative/render-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: activePlan?.title || 'Video Kreatif',
+          title: activePlan?.title || 'Video Studio',
           scenes: scenesToRender,
           aspectRatio: activePlan?.targetFormat || aspectRatio,
           voiceAudioUrl: audioUrl || undefined,
@@ -534,7 +564,7 @@ export function CreativeStudioView({
       onRenderedVideoUrlChange(json.videoUrl);
       setEditorSourceUrl(json.videoUrl);
       if (json.asset) onAssetSaved(json.asset);
-      setInfoMsg('Video MP4 Ken Burns selesai dirender dan tervalidasi! Putar pratinjau di bawah atau unduh hasilnya.');
+      setInfoMsg('Video MP4 Ken Burns selesai dirender dan tervalidasi!');
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal merender video.');
@@ -560,9 +590,9 @@ export function CreativeStudioView({
         form.append('endSec', String(editorEnd));
         form.append('aspectRatio', editorAspect);
         form.append('titleOverlay', editorTitleOverlay);
-        res = await fetch('/api/creative/edit-video', { method: 'POST', body: form });
+        res = await apiFetch('/api/creative/edit-video', { method: 'POST', body: form });
       } else {
-        res = await fetch('/api/creative/edit-video', {
+        res = await apiFetch('/api/creative/edit-video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -596,7 +626,7 @@ export function CreativeStudioView({
     try {
       const form = new FormData();
       form.append('file', file);
-      const res = await fetch('/api/creative/transcribe', { method: 'POST', body: form });
+      const res = await apiFetch('/api/creative/transcribe', { method: 'POST', body: form });
       const json = (await res.json()) as { transcript?: string; error?: string };
       if (!res.ok || !json.transcript) {
         throw new Error(json.error || 'Gagal mentranskripsi berkas.');
@@ -611,27 +641,27 @@ export function CreativeStudioView({
     }
   };
 
-  const handlePaidFeatureCall = async (endpoint: '/api/creative/generate-image' | '/api/creative/generate-music') => {
-    if (!paidPrompt.trim()) {
-      setPaidNotice('Tuliskan deskripsi terlebih dahulu.');
+  const handlePaidMusicCall = async () => {
+    if (!paidMusicPrompt.trim()) {
+      setPaidMusicNotice('Tuliskan arahan musik terlebih dahulu.');
       return;
     }
-    setPaidNotice('');
+    setPaidMusicNotice('');
     try {
-      const res = await fetch(endpoint, {
+      const res = await apiFetch('/api/creative/generate-music', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: paidPrompt.trim(), aspectRatio }),
+        body: JSON.stringify({ prompt: paidMusicPrompt.trim() }),
       });
-      const json = (await res.json()) as { imageUrl?: string; audioUrl?: string; error?: string };
+      const json = (await res.json()) as { audioUrl?: string; error?: string };
       if (!res.ok) {
-        setPaidNotice(json.error || 'Diblokir oleh Cost Guard.');
+        setPaidMusicNotice(json.error || 'Diblokir oleh Free Guard.');
         return;
       }
-      setPaidResultUrl(json.imageUrl || json.audioUrl || '');
+      setPaidMusicUrl(json.audioUrl || '');
       onRefreshBootstrap();
     } catch (err) {
-      setPaidNotice(err instanceof Error ? err.message : 'Permintaan gagal.');
+      setPaidMusicNotice(err instanceof Error ? err.message : 'Permintaan gagal.');
     }
   };
 
@@ -640,31 +670,33 @@ export function CreativeStudioView({
     ? matchReferencesForPrompt(`${prompt} ${pickerScene.title} ${pickerScene.visualPrompt}`, references)
     : [];
   const previewScene = previewSceneIdx !== null ? activePlan?.scenes[previewSceneIdx] : undefined;
+  const totalDurationSec = (activePlan?.scenes ?? []).reduce((sum, s) => sum + (Number(s.durationSec) || 0), 0);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left Column: Simple 3-Step Creation Brief */}
+      {/* Left Column: Ide -> Prompt -> Referensi -> Pengaturan -> AI & Kredit -> Generate */}
       <section className="lg:col-span-5 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-[#141413]">1. Ceritakan Ide Anda</h2>
+            <h1 className="text-lg font-semibold text-[#141413]">Video Studio</h1>
             <p className="text-xs text-[#5C5C57] mt-0.5">
-              Sutradara AI menyusun adegan, naskah, suara, dan video secara otomatis.
+              Rancang ide, susun storyboard visual, buat narasi suara AI, dan render video MP4 Ken Burns dengan FFmpeg.
             </p>
           </div>
-          <StatusTag status={costGuard.geminiKeyConfigured ? 'WORKING' : 'NEEDS_CONFIGURATION'} />
+          <ModelStatusBadge status={costGuard.geminiKeyConfigured ? 'ACTIVE' : 'NEEDS_SETUP'} />
         </div>
 
+        {/* Step 1: Prompt */}
         <div className="space-y-2.5">
-          <label htmlFor="creative-prompt" className="sr-only">
-            Deskripsi ide konten
+          <label htmlFor="video-prompt" className="block text-xs font-semibold text-[#141413]">
+            1. Ide & Prompt Video
           </label>
           <textarea
-            id="creative-prompt"
+            id="video-prompt"
             rows={4}
             value={prompt}
             onChange={(e) => onPromptChange(e.target.value)}
-            placeholder="Contoh: Buatkan video 30 detik tentang suasana kedai kopi pagi di Jakarta dengan nada hangat dan santai..."
+            placeholder="Contoh: Buatkan video 16 detik tentang barista menyeduh kopi pagi di Jakarta dengan nada hangat dan santai..."
             className="w-full p-3.5 text-sm leading-relaxed bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl focus:outline-none focus:border-[#D94826] resize-none"
           />
 
@@ -672,7 +704,7 @@ export function CreativeStudioView({
             <button
               type="button"
               onClick={handleStartSpeechDictation}
-              className={`inline-flex items-center gap-1.5 px-3 min-h-[44px] text-xs font-medium rounded-xl border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-medium rounded-xl border transition-colors ${
                 listeningMic
                   ? 'border-[#D94826] bg-[#D94826]/10 text-[#D94826]'
                   : 'border-[#E5E5E0] bg-white text-[#5C5C57] hover:text-[#141413]'
@@ -686,7 +718,7 @@ export function CreativeStudioView({
               type="button"
               disabled={enhancing}
               onClick={handleEnhancePrompt}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[44px] text-xs font-medium rounded-xl border border-[#E5E5E0] bg-white text-[#141413] hover:bg-[#F7F7F5] transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] text-xs font-medium rounded-xl border border-[#E5E5E0] bg-white text-[#141413] hover:bg-[#F7F7F5] transition-colors disabled:opacity-50"
             >
               <Wand2 className="w-3.5 h-3.5 text-[#D94826]" />
               <span>{enhancing ? 'Memperjelas...' : 'Perjelas Prompt (AI)'}</span>
@@ -702,7 +734,7 @@ export function CreativeStudioView({
                   onPromptChange(idea.prompt);
                   setSelectedRefId(idea.refId);
                 }}
-                className="px-2.5 min-h-[36px] text-xs font-medium bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] rounded-lg transition-colors whitespace-nowrap"
+                className="px-2.5 min-h-[34px] text-xs font-medium bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] rounded-lg transition-colors whitespace-nowrap"
               >
                 {idea.label}
               </button>
@@ -710,23 +742,23 @@ export function CreativeStudioView({
           </div>
         </div>
 
-        {/* Step 2: Optional Visual Reference */}
+        {/* Step 2: Inline Visual Reference */}
         <div className="space-y-2 pt-2 border-t border-[#ECECE7]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#141413]">2. Referensi Karakter / Produk (Opsional)</span>
             <button
               type="button"
-              onClick={() => onNavigateTab('library')}
-              className="text-xs font-medium text-[#D94826] hover:underline min-h-[36px] px-1 whitespace-nowrap shrink-0"
+              onClick={() => onNavigateTab('projects')}
+              className="text-xs font-medium text-[#D94826] hover:underline min-h-[34px] px-1 whitespace-nowrap shrink-0"
             >
-              Kelola Pustaka
+              Kelola Referensi
             </button>
           </div>
-          <div className="flex gap-2 overflow-x-auto pb-1">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setSelectedRefId('')}
-              className={`shrink-0 min-h-[44px] px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`shrink-0 min-h-[42px] px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
                 selectedRefId === ''
                   ? 'border-[#141413] bg-[#141413] text-white'
                   : 'border-[#E5E5E0] bg-white text-[#5C5C57]'
@@ -739,7 +771,7 @@ export function CreativeStudioView({
                 key={ref.id}
                 type="button"
                 onClick={() => setSelectedRefId(ref.id)}
-                className={`shrink-0 min-h-[44px] inline-flex items-center gap-2 pr-3 pl-1.5 py-1 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`shrink-0 min-h-[42px] inline-flex items-center gap-2 pr-3 pl-1.5 py-1 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
                   selectedRefId === ref.id
                     ? 'border-[#D94826] bg-[#D94826]/10 text-[#141413]'
                     : 'border-[#E5E5E0] bg-white text-[#5C5C57] hover:text-[#141413]'
@@ -748,7 +780,6 @@ export function CreativeStudioView({
                 <img
                   src={ref.imageUrl}
                   alt={ref.name}
-                  referrerPolicy="no-referrer"
                   className="w-7 h-7 rounded-lg object-cover object-top bg-[#EFECE6]"
                 />
                 <span>{ref.name}</span>
@@ -757,23 +788,23 @@ export function CreativeStudioView({
           </div>
         </div>
 
-        {/* Hidden Advanced Settings Toggle */}
-        <div className="pt-1">
+        {/* Step 3: Collapsible Settings */}
+        <div>
           <button
             type="button"
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced(!showAdvanced)}
-            className="w-full flex items-center justify-between min-h-[44px] px-3 rounded-xl bg-[#F7F7F5] text-xs font-medium text-[#5C5C57] hover:text-[#141413] transition-colors"
+            className="w-full flex items-center justify-between min-h-[42px] px-3 rounded-xl bg-[#F7F7F5] text-xs font-medium text-[#5C5C57] hover:text-[#141413] transition-colors"
           >
             <span className="inline-flex items-center gap-2">
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Pengaturan Lanjutan</span>
+              <span>Pengaturan Format, Jumlah Adegan & Suara</span>
             </span>
             {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
 
           {showAdvanced && (
-            <div className="mt-3 p-3.5 rounded-xl bg-[#F7F7F5] border border-[#E5E5E0] space-y-3 text-xs">
+            <div className="mt-2.5 p-3.5 rounded-xl bg-[#F7F7F5] border border-[#E5E5E0] space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="adv-aspect" className="block text-[#5C5C57] mb-1">
@@ -783,7 +814,7 @@ export function CreativeStudioView({
                     id="adv-aspect"
                     value={aspectRatio}
                     onChange={(e) => setAspectRatio(e.target.value as AspectRatioOption)}
-                    className="w-full min-h-[40px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
+                    className="w-full min-h-[38px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
                   >
                     <option value="9:16">Vertikal 9:16 (Reels/TikTok)</option>
                     <option value="16:9">Lanskap 16:9 (YouTube)</option>
@@ -798,7 +829,7 @@ export function CreativeStudioView({
                     id="adv-scenes"
                     value={sceneCount}
                     onChange={(e) => setSceneCount(Number(e.target.value))}
-                    className="w-full min-h-[40px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
+                    className="w-full min-h-[38px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
                   >
                     <option value={2}>2 Adegan (~8 detik)</option>
                     <option value={3}>3 Adegan (~12 detik)</option>
@@ -818,7 +849,7 @@ export function CreativeStudioView({
                     id="adv-voice"
                     value={voiceName}
                     onChange={(e) => setVoiceName(e.target.value as typeof voiceName)}
-                    className="w-full min-h-[40px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
+                    className="w-full min-h-[38px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
                   >
                     <option value="Kore">Kore (Jelas & Ramah)</option>
                     <option value="Puck">Puck (Ceria & Enerjik)</option>
@@ -852,7 +883,23 @@ export function CreativeStudioView({
           )}
         </div>
 
-        {/* Step 3: Single Primary Action */}
+        {/* Step 4 & 5: AI Selection + Credit Estimate */}
+        <ModelSelectorPanel
+          studio="video"
+          task={subTab === 'editor' ? 'video-render-local' : subTab === 'audio' ? 'voice-tts' : 'creative-direction'}
+          prompt={prompt}
+          costGuard={costGuard}
+          creditLedger={creditLedger}
+          selectionMode={selectionMode}
+          onSelectionModeChange={setSelectionMode}
+          manualModelId={manualModelId}
+          onManualModelIdChange={setManualModelId}
+          quotaConfirmed={quotaConfirmed}
+          onQuotaConfirmedChange={setQuotaConfirmed}
+          onNavigateSettings={() => onNavigateTab('settings')}
+        />
+
+        {/* Step 6: Primary Action */}
         <button
           type="button"
           disabled={planning}
@@ -860,7 +907,7 @@ export function CreativeStudioView({
           className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#D94826] hover:bg-[#BF3B1C] active:scale-[0.99] text-white font-semibold text-sm rounded-xl transition-all disabled:opacity-60"
         >
           <Sparkles className="w-4 h-4" />
-          <span>{planning ? 'Sedang Merancang Produksi...' : 'Buat Sekarang'}</span>
+          <span>{planning ? 'Menyusun Storyboard...' : 'Buat Storyboard & Naskah'}</span>
         </button>
 
         {errorMsg && (
@@ -877,10 +924,10 @@ export function CreativeStudioView({
         )}
       </section>
 
-      {/* Right Column: Review Results & Sub-Studios */}
+      {/* Right Column: Visual Storyboard, Audio/Transcribe & FFmpeg Editor */}
       <section className="lg:col-span-7 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="border-b border-[#E5E5E0] pb-3">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-[#F7F7F5] rounded-xl">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-[#F7F7F5] rounded-xl">
             <button
               type="button"
               onClick={() => onSubTabChange('storyboard')}
@@ -903,16 +950,6 @@ export function CreativeStudioView({
             </button>
             <button
               type="button"
-              onClick={() => onSubTabChange('image')}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                subTab === 'image' ? 'bg-white text-[#141413] shadow-sm' : 'text-[#5C5C57] hover:text-[#141413]'
-              }`}
-            >
-              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Gambar</span>
-            </button>
-            <button
-              type="button"
               onClick={() => onSubTabChange('editor')}
               className={`inline-flex items-center justify-center gap-1.5 px-2.5 min-h-[40px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 subTab === 'editor' ? 'bg-white text-[#141413] shadow-sm' : 'text-[#5C5C57] hover:text-[#141413]'
@@ -924,7 +961,7 @@ export function CreativeStudioView({
           </div>
         </div>
 
-        {/* Sub-tab 1: Storyboard & Multi-Scene Ken Burns Video Render */}
+        {/* Sub-tab 1: Visual Storyboard & FFmpeg Ken Burns Render */}
         {subTab === 'storyboard' && (
           <div className="space-y-4">
             {!activePlan ? (
@@ -933,17 +970,16 @@ export function CreativeStudioView({
                   <div className="sm:col-span-5 overflow-hidden rounded-xl">
                     <img
                       src={references[0]?.imageUrl || '/src/assets/images/preset_coffee_jakarta_1796001770380.jpg'}
-                      alt="Pratinjau Studio Kreatif"
-                      referrerPolicy="no-referrer"
+                      alt="Pratinjau Video Studio"
                       className="w-full h-44 object-cover object-top"
                     />
                   </div>
                   <div className="sm:col-span-7 space-y-2.5">
-                    <h3 className="text-base font-semibold text-[#141413]">
-                      Siap Merancang Konten Pertama Anda
-                    </h3>
+                    <h2 className="text-base font-semibold text-[#141413]">
+                      Storyboard Visual Multi-Adegan
+                    </h2>
                     <p className="text-xs text-[#5C5C57] leading-relaxed">
-                      Ketik ide lalu tekan <strong className="text-[#141413]">Buat Sekarang</strong> untuk menyusun adegan otomatis dengan AI, atau susun sendiri video multi-adegan dari foto milik Anda.
+                      Ketik ide lalu tekan <strong className="text-[#141413]">Buat Storyboard & Naskah</strong>, atau susun manual video dari foto yang Anda unggah dengan efek gerak Ken Burns.
                     </p>
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -952,7 +988,7 @@ export function CreativeStudioView({
                         className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] bg-[#141413] text-white text-xs font-semibold rounded-xl hover:bg-[#2C2C29] transition-colors"
                       >
                         <Plus className="w-4 h-4" />
-                        <span>Susun Storyboard Foto Manual</span>
+                        <span>Susun Storyboard Manual</span>
                       </button>
                       <button
                         type="button"
@@ -972,16 +1008,18 @@ export function CreativeStudioView({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base font-semibold text-[#141413]">{activePlan.title}</h3>
+                      <h2 className="text-base font-semibold text-[#141413]">{activePlan.title}</h2>
                       <StatusTag status={activePlan.capabilityStatus} />
                     </div>
                     <p className="text-xs text-[#5C5C57] mt-1">{activePlan.summary}</p>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C5C57] mt-1.5">
-                      <span>Suasana: {activePlan.mood}</span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C5C57] mt-1.5 font-mono">
+                      <span>{activePlan.mood}</span>
                       <span aria-hidden="true">·</span>
-                      <span>Format {activePlan.targetFormat}</span>
+                      <span>{activePlan.targetFormat}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono">{activePlan.scenes.length} adegan</span>
+                      <span>{activePlan.scenes.length} adegan</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#141413] font-semibold">Total {totalDurationSec} detik</span>
                     </div>
                   </div>
                 </div>
@@ -989,7 +1027,7 @@ export function CreativeStudioView({
                 {/* Smart Revision Bar */}
                 <div className="p-3 rounded-xl bg-[#F7F7F5] space-y-2">
                   <label htmlFor="smart-revision-input" className="block text-xs font-semibold text-[#141413]">
-                    Revisi Cerdas Adegan (AI)
+                    Revisi Cerdas Storyboard (AI)
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
@@ -997,7 +1035,7 @@ export function CreativeStudioView({
                       type="text"
                       value={revisionInput}
                       onChange={(e) => setRevisionInput(e.target.value)}
-                      placeholder="Contoh: Buat narasi lebih santai dan ubah adegan 2 menjadi pan ke kanan..."
+                      placeholder="Contoh: Ubah adegan 2 menjadi pan ke kanan & buat narasi lebih ringkas..."
                       className="flex-1 min-h-[40px] px-3 text-xs bg-white border border-[#D8D8D2] rounded-lg"
                     />
                     <button
@@ -1012,25 +1050,6 @@ export function CreativeStudioView({
                   </div>
                 </div>
 
-                {/* Hook & Caption Suggestions */}
-                <div className="p-3.5 rounded-xl bg-[#F7F7F5] space-y-1.5 text-xs">
-                  <p>
-                    <span className="font-semibold text-[#141413]">Saran Hook 3 Detik: </span>
-                    <span className="text-[#5C5C57]">{activePlan.hookSuggestion}</span>
-                  </p>
-                  <p>
-                    <span className="font-semibold text-[#141413]">Saran Caption: </span>
-                    <span className="text-[#5C5C57]">
-                      {activePlan.captionSuggestion} {activePlan.hashtags.join(' ')}
-                    </span>
-                  </p>
-                  <p>
-                    <span className="font-semibold text-[#141413]">Arah Musik: </span>
-                    <span className="text-[#5C5C57]">{activePlan.musicDirection}</span>
-                  </p>
-                </div>
-
-                {/* Scene Continuity & Visual Quality Check */}
                 {activePlan.continuityIssues.length > 0 && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
                     <p className="font-semibold">Pemeriksaan Kontinuitas Adegan</p>
@@ -1042,42 +1061,38 @@ export function CreativeStudioView({
                   </div>
                 )}
 
-                {/* Editable Multi-Scene Storyboard (Phase 3 Full Requirements) */}
+                {/* Visual Storyboard Scene Cards */}
                 <div className="space-y-3">
                   {activePlan.scenes.map((scene, idx) => (
                     <div
                       key={scene.id}
                       className="p-3.5 rounded-xl border border-[#E5E5E0] bg-white grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-start"
                     >
-                      {/* Scene Image & Controls */}
+                      {/* Scene Image & Actions */}
                       <div className="sm:col-span-4 space-y-2">
-                        <div className="relative group">
-                          {scene.referenceImageUrl ? (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewSceneIdx(idx)}
-                              className="w-full block text-left rounded-lg overflow-hidden border border-[#E5E5E0] focus:outline-none focus:ring-2 focus:ring-[#D94826]"
-                              aria-label={`Pratinjau gambar Adegan ${scene.sceneNumber}`}
-                            >
-                              <img
-                                src={scene.referenceImageUrl}
-                                alt={scene.title}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-32 object-cover object-top bg-[#EFECE6]"
-                              />
-                            </button>
-                          ) : (
-                            <div
-                              className="w-full h-32 rounded-lg flex flex-col items-center justify-center text-white text-xs font-medium px-3 text-center gap-1"
-                              style={{ backgroundColor: scene.colorHex || '#1E293B' }}
-                            >
-                              <span>Belum Ada Foto</span>
-                              <span className="text-[11px] opacity-80">Kartu warna studio</span>
-                            </div>
-                          )}
-                        </div>
+                        {scene.referenceImageUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSceneIdx(idx)}
+                            className="w-full block text-left rounded-lg overflow-hidden border border-[#E5E5E0]"
+                            aria-label={`Pratinjau gambar Adegan ${scene.sceneNumber}`}
+                          >
+                            <img
+                              src={scene.referenceImageUrl}
+                              alt={scene.title}
+                              className="w-full h-32 object-cover object-top bg-[#EFECE6]"
+                            />
+                          </button>
+                        ) : (
+                          <div
+                            className="w-full h-32 rounded-lg flex flex-col items-center justify-center text-white text-xs font-medium px-3 text-center gap-1"
+                            style={{ backgroundColor: scene.colorHex || '#1E293B' }}
+                          >
+                            <span>Belum Ada Foto</span>
+                            <span className="text-[11px] opacity-80">Kartu warna studio</span>
+                          </div>
+                        )}
 
-                        {/* Per-Scene Image Action Buttons */}
                         <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                           <label className="min-h-[36px] inline-flex items-center justify-center gap-1 px-2 bg-[#141413] text-white font-medium rounded-lg cursor-pointer hover:bg-[#2C2C29] whitespace-nowrap">
                             <Upload className="w-3 h-3 shrink-0" />
@@ -1105,7 +1120,7 @@ export function CreativeStudioView({
                             className="min-h-[36px] inline-flex items-center justify-center gap-1 px-2 bg-[#F7F7F5] border border-[#D8D8D2] text-[#141413] font-medium rounded-lg hover:bg-[#ECECE7] whitespace-nowrap"
                           >
                             <ImageIcon className="w-3 h-3 shrink-0" />
-                            <span>Pustaka / AI</span>
+                            <span>Referensi</span>
                           </button>
 
                           {scene.referenceImageUrl && (
@@ -1136,7 +1151,7 @@ export function CreativeStudioView({
                         </div>
                       </div>
 
-                      {/* Scene Metadata, Order, Duration, Motion & Prompts */}
+                      {/* Scene Controls */}
                       <div className="sm:col-span-8 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <input
@@ -1147,6 +1162,15 @@ export function CreativeStudioView({
                             className="flex-1 min-w-[140px] min-h-[36px] px-2.5 text-xs font-semibold text-[#141413] bg-[#F7F7F5] border border-[#E5E5E0] rounded-lg"
                           />
                           <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`Duplikasi adegan ${scene.sceneNumber}`}
+                              title="Duplikasi adegan"
+                              onClick={() => handleDuplicateScene(idx)}
+                              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center bg-[#F7F7F5] border border-[#E5E5E0] rounded-lg text-[#141413] hover:bg-[#ECECE7]"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               disabled={idx === 0}
@@ -1232,7 +1256,7 @@ export function CreativeStudioView({
 
                         <div>
                           <label className="block text-[11px] font-medium text-[#5C5C57] mb-1">
-                            Deskripsi Visual & Arahan Adegan
+                            Deskripsi Visual Adegan
                           </label>
                           <textarea
                             rows={2}
@@ -1242,16 +1266,30 @@ export function CreativeStudioView({
                           />
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] font-medium text-[#5C5C57] mb-1">
-                            Teks Narasi & Subtitle Adegan
-                          </label>
-                          <input
-                            type="text"
-                            value={scene.narration}
-                            onChange={(e) => updateSceneField(idx, { narration: e.target.value })}
-                            className="w-full min-h-[38px] px-3 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg"
-                          />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#5C5C57] mb-1">
+                              Teks Narasi Suara
+                            </label>
+                            <input
+                              type="text"
+                              value={scene.narration}
+                              onChange={(e) => updateSceneField(idx, { narration: e.target.value })}
+                              className="w-full min-h-[36px] px-2.5 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#5C5C57] mb-1">
+                              Teks Subtitle Layar
+                            </label>
+                            <input
+                              type="text"
+                              value={scene.subtitleText ?? scene.narration}
+                              onChange={(e) => updateSceneField(idx, { subtitleText: e.target.value })}
+                              placeholder="Teks singkat tampil di video"
+                              className="w-full min-h-[36px] px-2.5 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg"
+                            />
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1267,16 +1305,25 @@ export function CreativeStudioView({
                   </button>
                 </div>
 
-                {/* Honest Distinction: Ken Burns FFmpeg vs Paid Generative AI Video */}
-                <div className="p-3 rounded-xl bg-[#F7F7F5] text-xs text-[#5C5C57] flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-semibold text-[#141413]">Mesin Render Aktif: </span>
-                    <span>Ken Burns (Animasi gerak kamera pada foto diam via FFmpeg lokal — gratis).</span>
+                {/* Honest Distinction: Local FFmpeg Ken Burns vs Generative Video AI */}
+                <div className="p-3 rounded-xl bg-[#F7F7F5] text-xs text-[#5C5C57] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-[#141413]">Render FFmpeg Ken Burns (Gratis Lokal): </span>
+                      <span>Menggerakkan & menggabungkan foto adegan + narasi menjadi MP4.</span>
+                    </div>
+                    <ModelStatusBadge status="ACTIVE" />
                   </div>
-                  <StatusTag status="WORKING" />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E5E5E0]">
+                    <div>
+                      <span className="font-semibold text-[#141413]">Video Generatif AI (Gemini Omni 1.2 Flash): </span>
+                      <span>Belum diaktifkan pada mode gratis Rp 0.</span>
+                    </div>
+                    <ModelStatusBadge status="UNAVAILABLE" />
+                  </div>
                 </div>
 
-                {/* Quick Action Bar: Voice + Video Render */}
+                {/* Action Bar: Voice + Video Render */}
                 <div className="flex flex-wrap gap-2.5 pt-1">
                   <button
                     type="button"
@@ -1300,7 +1347,6 @@ export function CreativeStudioView({
               </div>
             )}
 
-            {/* Rendered Audio & Video Output Previews */}
             {audioUrl && (
               <div className="p-3.5 rounded-xl bg-[#F7F7F5] border border-[#E5E5E0] space-y-2">
                 <div className="flex items-center justify-between text-xs">
@@ -1334,24 +1380,19 @@ export function CreativeStudioView({
                     <span>Unduh MP4</span>
                   </a>
                 </div>
-                <video
-                  controls
-                  src={renderedVideoUrl}
-                  className="w-full max-h-[380px] rounded-xl bg-black"
-                />
+                <video controls src={renderedVideoUrl} className="w-full max-h-[380px] rounded-xl bg-black" />
               </div>
             )}
           </div>
         )}
 
-        {/* Sub-tab 2: Voice, Speech Recognition, Music & Paid Adapters */}
+        {/* Sub-tab 2: Audio TTS, Transcribe & Cost-Guarded Music */}
         {subTab === 'audio' && (
           <div className="space-y-5">
-            {/* TTS Voice & Narration */}
             <div className="space-y-3 pb-4 border-b border-[#E5E5E0]">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#141413]">Suara & Narasi AI (TTS)</h3>
-                <StatusTag status={costGuard.geminiKeyConfigured ? 'WORKING' : 'NEEDS_CONFIGURATION'} />
+                <h2 className="text-sm font-semibold text-[#141413]">Suara & Narasi AI (TTS)</h2>
+                <ModelStatusBadge status={costGuard.geminiKeyConfigured ? 'ACTIVE' : 'NEEDS_SETUP'} />
               </div>
               <textarea
                 rows={3}
@@ -1389,15 +1430,11 @@ export function CreativeStudioView({
               {audioUrl && <audio controls src={audioUrl} className="w-full h-10 mt-2" />}
             </div>
 
-            {/* Speech Recognition (File Transcribe) */}
             <div className="space-y-3 pb-4 border-b border-[#E5E5E0]">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#141413]">Pengenalan Ucapan (Transkrip Berkas)</h3>
-                <StatusTag status={costGuard.geminiKeyConfigured ? 'WORKING' : 'NEEDS_CONFIGURATION'} />
+                <h2 className="text-sm font-semibold text-[#141413]">Transkrip Audio / Video (Gemini 3.5 Transcribe)</h2>
+                <ModelStatusBadge status={costGuard.geminiKeyConfigured ? 'ACTIVE' : 'NEEDS_SETUP'} />
               </div>
-              <p className="text-xs text-[#5C5C57]">
-                Unggah rekaman suara atau video untuk diubah menjadi teks menggunakan Gemini 3.5 Transcribe.
-              </p>
               <label className="inline-flex items-center gap-2 px-4 min-h-[44px] text-xs font-medium bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl cursor-pointer hover:bg-[#ECECE7]">
                 <Mic className="w-4 h-4" />
                 <span>{transcribing ? 'Mentranskripsi...' : 'Pilih Audio / Video (MP3, WAV, MP4)'}</span>
@@ -1415,103 +1452,61 @@ export function CreativeStudioView({
               )}
             </div>
 
-            {/* Gated Paid AI Music & Video Generators */}
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Music className="w-4 h-4 text-[#5C5C57]" />
-                  <h3 className="text-sm font-semibold text-[#141413]">Generator Musik & Video Generatif AI (Opsional Berbayar)</h3>
+                  <h2 className="text-sm font-semibold text-[#141413]">Musik AI (Lyria 3 — Opsional Berbayar)</h2>
                 </div>
-                <StatusTag status={costGuard.allowPaidModels ? 'WORKING' : 'NEEDS_CONFIGURATION'} />
+                <ModelStatusBadge status={costGuard.allowPaidModels ? 'LIMITED' : 'NEEDS_SETUP'} />
               </div>
               <p className="text-xs text-[#5C5C57]">
-                Generator musik Lyria dan video generatif AI memerlukan izin API berbayar. Secara bawaan Cost Guard menahannya agar biaya tetap Rp 0.
+                Musik latar lembut FFmpeg sudah tersedia gratis pada render video. Model Lyria AI terkunci Free Guard secara default.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
-                  value={paidPrompt}
-                  onChange={(e) => setPaidPrompt(e.target.value)}
+                  value={paidMusicPrompt}
+                  onChange={(e) => setPaidMusicPrompt(e.target.value)}
                   placeholder="Contoh: Musik akustik pagi ceria..."
                   className="flex-1 min-h-[44px] px-3 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl"
                 />
                 <button
                   type="button"
-                  onClick={() => handlePaidFeatureCall('/api/creative/generate-music')}
+                  onClick={handlePaidMusicCall}
                   className="min-h-[44px] px-4 text-xs font-medium bg-white border border-[#D8D8D2] rounded-xl hover:bg-[#F2F2EE] whitespace-nowrap"
                 >
                   Coba Lyria Music
                 </button>
               </div>
-              {paidNotice && (
+              {paidMusicNotice && (
                 <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-xl">
-                  {paidNotice}{' '}
+                  {paidMusicNotice}{' '}
                   <button
                     type="button"
-                    onClick={() => onNavigateTab('control')}
+                    onClick={() => onNavigateTab('settings')}
                     className="underline font-semibold"
                   >
-                    Buka Kontrol & Biaya
+                    Buka Pengaturan
                   </button>
                 </p>
               )}
-              {paidResultUrl && <audio controls src={paidResultUrl} className="w-full h-10" />}
+              {paidMusicUrl && <audio controls src={paidMusicUrl} className="w-full h-10" />}
             </div>
           </div>
         )}
 
-        {/* Sub-tab 3: Canvas Image Editor + Cost-Guarded AI Image Gen */}
-        {subTab === 'image' && (
-          <div className="space-y-6">
-            <CanvasImageStudio
-              references={references}
-              initialHeadline={activePlan?.title || ''}
-              onAssetSaved={onAssetSaved}
-            />
-
-            <div className="pt-4 border-t border-[#E5E5E0] space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Wand2 className="w-4 h-4 text-[#5C5C57]" />
-                  <h4 className="text-sm font-semibold text-[#141413]">Generator Gambar AI (Gemini Image)</h4>
-                </div>
-                <StatusTag status={costGuard.allowPaidModels ? 'WORKING' : 'NEEDS_CONFIGURATION'} />
-              </div>
-              <p className="text-xs text-[#5C5C57]">
-                Dijaga oleh Cost Guard. Aktifkan persetujuan API berbayar di tab Kontrol jika Anda ingin menggunakan model gambar berbayar.
-              </p>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={paidPrompt}
-                  onChange={(e) => setPaidPrompt(e.target.value)}
-                  placeholder="Deskripsi gambar AI..."
-                  className="flex-1 min-h-[44px] px-3 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl"
-                />
-                <button
-                  type="button"
-                  onClick={() => handlePaidFeatureCall('/api/creative/generate-image')}
-                  className="min-h-[44px] px-4 text-xs font-medium bg-white border border-[#D8D8D2] rounded-xl hover:bg-[#F2F2EE] whitespace-nowrap"
-                >
-                  Buat Gambar AI
-                </button>
-              </div>
-              {paidNotice && <p className="text-xs text-amber-800">{paidNotice}</p>}
-            </div>
-          </div>
-        )}
-
-        {/* Sub-tab 4: Basic Video Editor (Trim + Ratio + Overlay with FFmpeg) */}
+        {/* Sub-tab 3: FFmpeg Basic Video Editor */}
         {subTab === 'editor' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E5E5E0]">
               <div>
-                <h3 className="text-base font-semibold text-[#141413]">Editor Video Dasar (FFmpeg Lokal)</h3>
+                <h2 className="text-base font-semibold text-[#141413]">Editor Video Lokal (FFmpeg)</h2>
                 <p className="text-xs text-[#5C5C57] mt-0.5">
-                  Potong durasi video, ubah rasio layar, dan tambahkan teks judul langsung di server lokal.
+                  Potong durasi video, ubah rasio layar, dan tambahkan teks judul secara lokal (Rp 0).
                 </p>
               </div>
-              <StatusTag status="WORKING" />
+              <ModelStatusBadge status="ACTIVE" />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1529,9 +1524,7 @@ export function CreativeStudioView({
                   className="w-full min-h-[42px] px-3 bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl"
                 >
                   <option value="">-- Pilih dari hasil studio --</option>
-                  {renderedVideoUrl && (
-                    <option value={renderedVideoUrl}>Video Render Terbaru</option>
-                  )}
+                  {renderedVideoUrl && <option value={renderedVideoUrl}>Video Render Terbaru</option>}
                   {videoDownloads.map((asset) => (
                     <option key={asset.id} value={asset.url}>
                       {asset.name} ({asset.sizeLabel})
@@ -1643,7 +1636,7 @@ export function CreativeStudioView({
         )}
       </section>
 
-      {/* Modal 1: Selected Scene Image Preview */}
+      {/* Modal 1: Scene Preview */}
       {previewScene && previewSceneIdx !== null && (
         <div
           role="dialog"
@@ -1684,7 +1677,7 @@ export function CreativeStudioView({
                   }}
                   className="flex-1 min-h-[42px] px-3 text-xs font-semibold bg-[#141413] text-white rounded-xl"
                 >
-                  Ganti dari Pustaka / AI
+                  Ganti dari Referensi
                 </button>
                 <button
                   type="button"
@@ -1705,7 +1698,7 @@ export function CreativeStudioView({
         </div>
       )}
 
-      {/* Modal 2: Reference Library & AI Recommendations Picker (Preview separated from "Gunakan Foto Ini") */}
+      {/* Modal 2: Reference Picker */}
       {pickerSceneIdx !== null && pickerScene && (
         <div
           role="dialog"
@@ -1734,13 +1727,10 @@ export function CreativeStudioView({
             </div>
 
             <div className="p-4 overflow-y-auto grid grid-cols-1 md:grid-cols-12 gap-4">
-              {/* Left: Thumbnails for Preview Only */}
               <div className="md:col-span-7 space-y-4">
                 {pickerAiMatches.length > 0 && (
                   <div className="space-y-2">
-                    <p className="text-xs font-semibold text-[#D94826]">
-                      Rekomendasi AI untuk Adegan Ini
-                    </p>
+                    <p className="text-xs font-semibold text-[#D94826]">Rekomendasi AI untuk Adegan Ini</p>
                     <div className="grid grid-cols-3 gap-2">
                       {pickerAiMatches.slice(0, 3).map((ref) => (
                         <button
@@ -1758,9 +1748,7 @@ export function CreativeStudioView({
                             alt={ref.name}
                             className="w-full h-20 object-cover object-top bg-[#EFECE6]"
                           />
-                          <span className="block px-2 py-1 text-[11px] font-medium truncate">
-                            {ref.name}
-                          </span>
+                          <span className="block px-2 py-1 text-[11px] font-medium truncate">{ref.name}</span>
                         </button>
                       ))}
                     </div>
@@ -1788,16 +1776,13 @@ export function CreativeStudioView({
                           alt={ref.name}
                           className="w-full h-20 object-cover object-top bg-[#EFECE6]"
                         />
-                        <span className="block px-2 py-1 text-[11px] font-medium truncate">
-                          {ref.name}
-                        </span>
+                        <span className="block px-2 py-1 text-[11px] font-medium truncate">{ref.name}</span>
                       </button>
                     ))}
                   </div>
                 </div>
               </div>
 
-              {/* Right: Dedicated Preview + Explicit "Gunakan Foto Ini" Button */}
               <div className="md:col-span-5 p-3.5 rounded-xl bg-[#F7F7F5] space-y-3 flex flex-col justify-between">
                 {pickerPreviewRef ? (
                   <>

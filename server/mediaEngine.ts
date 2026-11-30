@@ -31,14 +31,12 @@ function parseFrameRate(raw?: string): number {
 }
 
 export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
-  const { stdout } = await execFileAsync('ffprobe', [
-    '-v', 'quiet',
-    '-print_format', 'json',
-    '-show_format',
-    '-show_streams',
-    filePath,
-  ]);
-  const parsed = JSON.parse(stdout) as {
+  const { stdout } = await execFileAsync(
+    'ffprobe',
+    ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+    { timeout: 15000 }
+  );
+  const parsed = JSON.parse(stdout || '{}') as {
     format?: { duration?: string };
     streams?: Array<{
       codec_type?: string;
@@ -49,12 +47,18 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
   };
   const videoStream = parsed.streams?.find((s) => s.codec_type === 'video');
   const audioStream = parsed.streams?.find((s) => s.codec_type === 'audio');
-  const durationSec = Math.max(1, Number(parsed.format?.duration || '1') || 1);
+  if (!videoStream && !audioStream) {
+    throw new Error('Berkas media tidak memiliki stream video atau audio yang valid.');
+  }
+  const rawDuration = Number(parsed.format?.duration || '0');
+  if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+    throw new Error('Durasi berkas media tidak valid atau bernilai nol.');
+  }
 
   return {
-    durationSec: Number(durationSec.toFixed(2)),
-    width: videoStream?.width || 1280,
-    height: videoStream?.height || 720,
+    durationSec: Number(rawDuration.toFixed(2)),
+    width: videoStream?.width || 0,
+    height: videoStream?.height || 0,
     fps: parseFrameRate(videoStream?.r_frame_rate),
     hasAudio: Boolean(audioStream),
   };
@@ -93,34 +97,58 @@ export async function analyzeAudioLoudness(filePath: string): Promise<LoudnessRe
   }
 }
 
-export async function extractAudioForTranscription(videoPath: string, outMp3Path: string): Promise<boolean> {
+export async function extractAudioForTranscription(
+  videoPath: string,
+  outMp3Path: string,
+  signal?: AbortSignal
+): Promise<boolean> {
   try {
-    await execFileAsync('ffmpeg', [
-      '-y',
-      '-i', videoPath,
-      '-vn',
-      '-ac', '1',
-      '-ar', '16000',
-      '-b:a', '48k',
-      '-t', '180',
-      outMp3Path,
-    ]);
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i', videoPath,
+        '-vn',
+        '-ac', '1',
+        '-ar', '16000',
+        '-b:a', '48k',
+        '-t', '180',
+        outMp3Path,
+      ],
+      { timeout: 60000, signal }
+    );
     return fs.existsSync(outMp3Path) && fs.statSync(outMp3Path).size > 500;
-  } catch {
+  } catch (err) {
+    if (fs.existsSync(outMp3Path)) fs.rmSync(outMp3Path, { force: true });
+    if (signal?.aborted) throw err;
     return false;
   }
 }
 
-export async function extractFrameThumbnail(videoPath: string, timeSec: number, outJpgPath: string): Promise<void> {
-  const safeTime = Math.max(0.1, timeSec);
-  await execFileAsync('ffmpeg', [
-    '-y',
-    '-ss', safeTime.toFixed(2),
-    '-i', videoPath,
-    '-vframes', '1',
-    '-q:v', '2',
-    outJpgPath,
-  ]);
+export async function extractFrameThumbnail(
+  videoPath: string,
+  timeSec: number,
+  outJpgPath: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const safeTime = Math.max(0.05, timeSec);
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-ss', safeTime.toFixed(2),
+        '-i', videoPath,
+        '-vframes', '1',
+        '-q:v', '2',
+        outJpgPath,
+      ],
+      { timeout: 20000, signal }
+    );
+  } catch (err) {
+    if (fs.existsSync(outJpgPath)) fs.rmSync(outJpgPath, { force: true });
+    throw err;
+  }
 }
 
 export async function createDemoSampleVideo(outputPath: string): Promise<void> {
@@ -188,9 +216,10 @@ export async function renderViralClip(params: {
   aspectRatio: AspectRatioOption;
   srtPath?: string;
   titleOverlay?: string;
-}): Promise<void> {
+  signal?: AbortSignal;
+}): Promise<MediaProbeResult> {
   const { width, height } = getDimensionsForAspect(params.aspectRatio);
-  const duration = Math.max(1, params.endSec - params.startSec);
+  const duration = Math.max(0.5, params.endSec - params.startSec);
 
   // Smart reframe: blurred background fill + sharp centered subject so any input ratio fits cleanly without clipping faces awkwardly
   const steps: string[] = [
@@ -235,8 +264,15 @@ export async function renderViralClip(params: {
     params.outputPath,
   ];
 
-  await execFileAsync('ffmpeg', args, { timeout: 120000 });
-  await validateRenderedVideo(params.outputPath);
+  try {
+    await execFileAsync('ffmpeg', args, { timeout: 120000, signal: params.signal });
+    return await validateRenderedVideo(params.outputPath);
+  } catch (err) {
+    if (fs.existsSync(params.outputPath)) {
+      fs.rmSync(params.outputPath, { force: true });
+    }
+    throw err;
+  }
 }
 
 export async function validateRenderedVideo(outputPath: string): Promise<MediaProbeResult> {
@@ -281,6 +317,7 @@ export async function renderMultiSceneVideo(params: {
   voiceAudioPath?: string;
   includeAmbientMusic: boolean;
   outputPath: string;
+  signal?: AbortSignal;
   onProgress?: (percent: number, detail: string) => void;
 }): Promise<MediaProbeResult> {
   const { width, height } = getDimensionsForAspect(params.aspectRatio);
@@ -289,6 +326,9 @@ export async function renderMultiSceneVideo(params: {
 
   try {
     for (let i = 0; i < params.scenes.length; i++) {
+      if (params.signal?.aborted) {
+        throw new Error('Proses render dibatalkan oleh pengguna.');
+      }
       const scene = params.scenes[i];
       const dur = Math.max(2, Math.min(12, Math.round(scene.durationSec || 4)));
       const clipPath = path.join(MEDIA_FOLDERS.temp, `scene_${Date.now()}_${i}.mp4`);
@@ -332,7 +372,7 @@ export async function renderMultiSceneVideo(params: {
           '-preset', 'veryfast',
           '-pix_fmt', 'yuv420p',
           clipPath,
-        ], { timeout: 60000 });
+        ], { timeout: 60000, signal: params.signal });
       } else {
         const hex = /^#[0-9A-Fa-f]{6}$/.test(scene.colorHex) ? scene.colorHex : '#1E293B';
         const vf = [
@@ -350,8 +390,12 @@ export async function renderMultiSceneVideo(params: {
           '-preset', 'veryfast',
           '-pix_fmt', 'yuv420p',
           clipPath,
-        ], { timeout: 60000 });
+        ], { timeout: 60000, signal: params.signal });
       }
+    }
+
+    if (params.signal?.aborted) {
+      throw new Error('Proses render dibatalkan oleh pengguna.');
     }
 
     params.onProgress?.(80, 'Menggabungkan adegan, narasi, dan audio latar...');
@@ -396,9 +440,14 @@ export async function renderMultiSceneVideo(params: {
       params.outputPath
     );
 
-    await execFileAsync('ffmpeg', args, { timeout: 120000 });
+    await execFileAsync('ffmpeg', args, { timeout: 120000, signal: params.signal });
     params.onProgress?.(95, 'Memvalidasi berkas MP4 hasil render...');
     return await validateRenderedVideo(params.outputPath);
+  } catch (err) {
+    if (fs.existsSync(params.outputPath)) {
+      fs.rmSync(params.outputPath, { force: true });
+    }
+    throw err;
   } finally {
     if (concatListPath) {
       fs.rmSync(concatListPath, { force: true });

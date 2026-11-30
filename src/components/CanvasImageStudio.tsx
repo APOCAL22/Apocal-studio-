@@ -1,26 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Image as ImageIcon, RotateCcw, Save } from 'lucide-react';
-import type { AspectRatioOption, DownloadAsset, ReferenceItem } from '../shared/types.ts';
+import type {
+  AspectRatioOption,
+  DownloadAsset,
+  PhotoGalleryItem,
+  PhotoToolMode,
+  ReferenceItem,
+} from '../shared/types.ts';
+import { apiFetch } from '../lib/apiFetch.ts';
 import { StatusTag } from './StatusTag.tsx';
 
 interface CanvasImageStudioProps {
   references: ReferenceItem[];
   initialImageUrl?: string;
   initialHeadline?: string;
+  initialAspectRatio?: AspectRatioOption;
+  saveToPhotoGallery?: boolean;
+  photoMode?: PhotoToolMode;
+  photoTitle?: string;
+  photoPrompt?: string;
+  parentPhotoId?: string;
   onAssetSaved: (asset: DownloadAsset) => void;
+  onPhotoGallerySaved?: (item: PhotoGalleryItem, asset: DownloadAsset) => void;
 }
 
 export function CanvasImageStudio({
   references,
   initialImageUrl,
   initialHeadline = '',
+  initialAspectRatio = '9:16',
+  saveToPhotoGallery = false,
+  photoMode = 'edit-image',
+  photoTitle = 'Edit Foto Kanvas',
+  photoPrompt = '',
+  parentPhotoId,
   onAssetSaved,
+  onPhotoGallerySaved,
 }: CanvasImageStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string>(
     initialImageUrl || references[0]?.imageUrl || ''
   );
-  const [aspect, setAspect] = useState<AspectRatioOption>('9:16');
+  const [aspect, setAspect] = useState<AspectRatioOption>(initialAspectRatio);
   const [headline, setHeadline] = useState<string>(initialHeadline);
   const [subline, setSubline] = useState<string>('APOCAL STUDIO');
   const [brightness, setBrightness] = useState<number>(100);
@@ -37,6 +58,10 @@ export function CanvasImageStudio({
   useEffect(() => {
     if (initialHeadline) setHeadline(initialHeadline);
   }, [initialHeadline]);
+
+  useEffect(() => {
+    setAspect(initialAspectRatio);
+  }, [initialAspectRatio]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -152,26 +177,59 @@ export function CanvasImageStudio({
     setMessage('');
     try {
       const dataUrl = canvas.toDataURL('image/png');
-      const res = await fetch('/api/creative/save-canvas-asset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dataUrl,
-          name: `thumbnail_${aspect.replace(':', 'x')}.png`,
-          sourceLabel: 'Editor Gambar & Thumbnail Lokal',
-        }),
-      });
-      const json = (await res.json()) as { url?: string; asset?: DownloadAsset; error?: string };
-      if (!res.ok || !json.asset) {
-        throw new Error(json.error || 'Gagal menyimpan gambar.');
-      }
-      onAssetSaved(json.asset);
-      setMessage('Gambar tersimpan ke Pusat Unduhan.');
-      if (downloadImmediately) {
-        const a = document.createElement('a');
-        a.href = `${json.asset.url}?download=1`;
-        a.download = json.asset.name;
-        a.click();
+      if (saveToPhotoGallery) {
+        const res = await apiFetch('/api/photo/save-gallery', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dataUrl,
+            title: photoTitle || headline || 'Edit Foto Lokal',
+            prompt: photoPrompt || headline || 'Suntingan HTML5 Canvas Lokal',
+            mode: photoMode,
+            aspectRatio: aspect,
+            sourceImageUrl: sourceUrl && !sourceUrl.startsWith('data:') ? sourceUrl : undefined,
+            parentId: parentPhotoId,
+          }),
+        });
+        const json = (await res.json()) as {
+          photoItem?: PhotoGalleryItem;
+          asset?: DownloadAsset;
+          error?: string;
+        };
+        if (!res.ok || !json.asset || !json.photoItem) {
+          throw new Error(json.error || 'Gagal menyimpan gambar ke Galeri Foto.');
+        }
+        onAssetSaved(json.asset);
+        onPhotoGallerySaved?.(json.photoItem, json.asset);
+        setMessage('Tersimpan ke Galeri Foto (riwayat versi) & Pusat Unduhan.');
+        if (downloadImmediately) {
+          const a = document.createElement('a');
+          a.href = `${json.asset.url}?download=1`;
+          a.download = json.asset.name;
+          a.click();
+        }
+      } else {
+        const res = await apiFetch('/api/creative/save-canvas-asset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dataUrl,
+            name: `thumbnail_${aspect.replace(':', 'x')}.png`,
+            sourceLabel: 'Editor Gambar & Thumbnail Lokal',
+          }),
+        });
+        const json = (await res.json()) as { url?: string; asset?: DownloadAsset; error?: string };
+        if (!res.ok || !json.asset) {
+          throw new Error(json.error || 'Gagal menyimpan gambar.');
+        }
+        onAssetSaved(json.asset);
+        setMessage('Gambar tersimpan ke Pusat Unduhan.');
+        if (downloadImmediately) {
+          const a = document.createElement('a');
+          a.href = `${json.asset.url}?download=1`;
+          a.download = json.asset.name;
+          a.click();
+        }
       }
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Gagal menyimpan gambar.');
@@ -216,7 +274,7 @@ export function CanvasImageStudio({
         <div className="lg:col-span-6 space-y-4">
           <div>
             <span className="block text-xs font-medium text-[#5C5C57] mb-1.5">Sumber Referensi Cepat</span>
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div className="flex flex-wrap gap-2">
               {references.slice(0, 5).map((ref) => (
                 <button
                   key={ref.id}
@@ -283,8 +341,8 @@ export function CanvasImageStudio({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 text-xs">
-            <label className="space-y-1">
+          <div className="space-y-2.5 text-xs bg-[#FAF9F6] border border-[#ECECE7] rounded-xl p-3">
+            <label className="block space-y-1">
               <span className="flex justify-between text-[#5C5C57]">
                 <span>Cahaya</span>
                 <span className="font-mono tabular-nums">{brightness}%</span>
@@ -298,7 +356,7 @@ export function CanvasImageStudio({
                 className="w-full accent-[#D94826]"
               />
             </label>
-            <label className="space-y-1">
+            <label className="block space-y-1">
               <span className="flex justify-between text-[#5C5C57]">
                 <span>Kontras</span>
                 <span className="font-mono tabular-nums">{contrast}%</span>
@@ -312,7 +370,7 @@ export function CanvasImageStudio({
                 className="w-full accent-[#D94826]"
               />
             </label>
-            <label className="space-y-1">
+            <label className="block space-y-1">
               <span className="flex justify-between text-[#5C5C57]">
                 <span>Warna</span>
                 <span className="font-mono tabular-nums">{saturation}%</span>
@@ -361,7 +419,7 @@ export function CanvasImageStudio({
               className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 text-sm font-medium bg-white border border-[#141413] text-[#141413] rounded-xl hover:bg-[#F2F2EE] transition-colors disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
-              <span>Simpan</span>
+              <span>{saveToPhotoGallery ? 'Simpan ke Galeri' : 'Simpan'}</span>
             </button>
             <button
               type="button"

@@ -1,81 +1,57 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import type {
   CapabilityMatrixItem,
   CostGuardState,
   CreativeProject,
+  CreditLedgerState,
+  CreditTransaction,
   DownloadAsset,
   JobItem,
+  PhotoGalleryItem,
   ReferenceItem,
+  StudioTarget,
 } from '../src/shared/types.ts';
+import { evaluateCostGuard } from '../src/shared/studioLogic.ts';
 
 export const DATA_ROOT = path.resolve(process.cwd(), 'data');
-export const MEDIA_FOLDERS = {
-  uploads: path.join(DATA_ROOT, 'uploads'),
-  exports: path.join(DATA_ROOT, 'exports'),
-  audio: path.join(DATA_ROOT, 'audio'),
-  thumbnails: path.join(DATA_ROOT, 'thumbnails'),
-  references: path.join(DATA_ROOT, 'references'),
-  temp: path.join(DATA_ROOT, 'temp'),
-} as const;
 
+export function buildMediaFolders(root: string) {
+  return {
+    uploads: path.join(root, 'uploads'),
+    exports: path.join(root, 'exports'),
+    audio: path.join(root, 'audio'),
+    thumbnails: path.join(root, 'thumbnails'),
+    references: path.join(root, 'references'),
+    temp: path.join(root, 'temp'),
+  } as const;
+}
+
+export const MEDIA_FOLDERS = buildMediaFolders(DATA_ROOT);
 export type MediaFolderKey = keyof typeof MEDIA_FOLDERS;
 
-const DB_PATH = path.join(DATA_ROOT, 'studio-db.json');
+export interface AuthRecord {
+  passcodeHash: string;
+  passcodeSalt: string;
+  updatedAt: string;
+}
 
-interface StudioDatabase {
+export interface StudioDatabase {
   references: ReferenceItem[];
   projects: CreativeProject[];
   jobs: JobItem[];
   downloads: DownloadAsset[];
+  photoGallery?: PhotoGalleryItem[];
+  creditTransactions?: CreditTransaction[];
   costGuard: CostGuardState;
+  auth?: AuthRecord;
 }
 
-function ensureDirectories(): void {
-  if (!fs.existsSync(DATA_ROOT)) {
-    fs.mkdirSync(DATA_ROOT, { recursive: true });
-  }
-  for (const dir of Object.values(MEDIA_FOLDERS)) {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-  }
-}
-
-export function resolveSafeMediaPath(folder: string, filename: string): string | null {
-  if (!(folder in MEDIA_FOLDERS)) {
-    return null;
-  }
-  const baseDir = MEDIA_FOLDERS[folder as MediaFolderKey];
-  const cleanName = path.basename(filename);
-  if (!cleanName || cleanName !== filename || cleanName.includes('..')) {
-    return null;
-  }
-  const resolved = path.resolve(baseDir, cleanName);
-  if (!resolved.startsWith(baseDir + path.sep)) {
-    return null;
-  }
-  return resolved;
-}
-
-export function resolveAssetOrMediaPath(urlPath: string): string | null {
-  if (urlPath.startsWith('/src/assets/images/')) {
-    const clean = path.basename(urlPath);
-    const baseDir = path.resolve(process.cwd(), 'src', 'assets', 'images');
-    const resolved = path.resolve(baseDir, clean);
-    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
-      return resolved;
-    }
-  }
-  const match = urlPath.match(/^\/api\/media\/([a-z]+)\/([^/?#]+)$/);
-  if (match) {
-    const resolved = resolveSafeMediaPath(match[1], decodeURIComponent(match[2]));
-    if (resolved && fs.existsSync(resolved)) {
-      return resolved;
-    }
-  }
-  return null;
+export interface RecoveryStatus {
+  lastLoadedAt: string;
+  recoveredFromBackup: boolean;
+  lastCorruptBackupPath?: string;
 }
 
 function todayIsoDate(): string {
@@ -87,7 +63,76 @@ export function isGeminiKeyAvailable(): boolean {
   return Boolean(key && key !== 'MY_GEMINI_API_KEY');
 }
 
-function createInitialDb(): StudioDatabase {
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+export function validateStudioDatabase(raw: unknown): raw is StudioDatabase {
+  if (!isPlainObject(raw)) return false;
+
+  const { references, projects, jobs, downloads, costGuard, auth } = raw;
+  if (
+    !Array.isArray(references) ||
+    !Array.isArray(projects) ||
+    !Array.isArray(jobs) ||
+    !Array.isArray(downloads)
+  ) {
+    return false;
+  }
+
+  for (const r of references) {
+    if (!isPlainObject(r) || typeof r.id !== 'string' || typeof r.name !== 'string' || typeof r.imageUrl !== 'string') {
+      return false;
+    }
+  }
+  for (const p of projects) {
+    if (!isPlainObject(p) || typeof p.id !== 'string' || typeof p.title !== 'string') {
+      return false;
+    }
+  }
+  for (const j of jobs) {
+    if (!isPlainObject(j) || typeof j.id !== 'string' || typeof j.status !== 'string') {
+      return false;
+    }
+  }
+  for (const d of downloads) {
+    if (!isPlainObject(d) || typeof d.id !== 'string' || typeof d.url !== 'string') {
+      return false;
+    }
+  }
+
+  if (!isPlainObject(costGuard)) return false;
+  if (
+    typeof costGuard.allowPaidModels !== 'boolean' ||
+    typeof costGuard.dailyFreeCallsLimit !== 'number' ||
+    !Number.isFinite(costGuard.dailyFreeCallsLimit) ||
+    costGuard.dailyFreeCallsLimit < 1 ||
+    typeof costGuard.dailyFreeCallsUsed !== 'number' ||
+    !Number.isFinite(costGuard.dailyFreeCallsUsed) ||
+    costGuard.dailyFreeCallsUsed < 0 ||
+    typeof costGuard.maxUploadMb !== 'number' ||
+    !Number.isFinite(costGuard.maxUploadMb) ||
+    typeof costGuard.lastResetDate !== 'string'
+  ) {
+    return false;
+  }
+
+  if (auth !== undefined) {
+    if (!isPlainObject(auth)) return false;
+    if (
+      typeof auth.passcodeHash !== 'string' ||
+      auth.passcodeHash.length === 0 ||
+      typeof auth.passcodeSalt !== 'string' ||
+      auth.passcodeSalt.length === 0
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function createInitialDb(): StudioDatabase {
   const now = new Date().toISOString();
   return {
     references: [
@@ -125,6 +170,8 @@ function createInitialDb(): StudioDatabase {
     projects: [],
     jobs: [],
     downloads: [],
+    photoGallery: [],
+    creditTransactions: [],
     costGuard: {
       allowPaidModels: false,
       dailyFreeCallsLimit: 120,
@@ -136,34 +183,342 @@ function createInitialDb(): StudioDatabase {
   };
 }
 
-export function loadDb(): StudioDatabase {
-  ensureDirectories();
-  let db: StudioDatabase;
-  if (!fs.existsSync(DB_PATH)) {
-    db = createInitialDb();
-    saveDb(db);
-  } else {
-    try {
-      const raw = fs.readFileSync(DB_PATH, 'utf-8');
-      db = JSON.parse(raw) as StudioDatabase;
-    } catch {
-      db = createInitialDb();
-      saveDb(db);
+function atomicWriteJson(targetPath: string, payload: unknown): void {
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const serialized = JSON.stringify(payload, null, 2);
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, 'w', 0o600);
+    fs.writeSync(fd, serialized, 0, 'utf-8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, targetPath);
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+    if (fs.existsSync(tmpPath)) {
+      fs.rmSync(tmpPath, { force: true });
     }
   }
-  const today = todayIsoDate();
-  if (db.costGuard.lastResetDate !== today) {
-    db.costGuard.dailyFreeCallsUsed = 0;
-    db.costGuard.lastResetDate = today;
+}
+
+export class StudioStorage {
+  readonly dataRoot: string;
+  readonly dbPath: string;
+  readonly backupDir: string;
+  readonly lastValidBackupPath: string;
+  readonly folders: ReturnType<typeof buildMediaFolders>;
+  private lockQueue: Promise<unknown> = Promise.resolve();
+  private recoveryStatus: RecoveryStatus = {
+    lastLoadedAt: new Date().toISOString(),
+    recoveredFromBackup: false,
+  };
+
+  constructor(dataRoot = DATA_ROOT) {
+    this.dataRoot = path.resolve(dataRoot);
+    this.dbPath = path.join(this.dataRoot, 'studio-db.json');
+    this.backupDir = path.join(this.dataRoot, 'backups');
+    this.lastValidBackupPath = path.join(this.backupDir, 'studio-db.last-valid.json');
+    this.folders = buildMediaFolders(this.dataRoot);
   }
-  db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
-  return db;
+
+  ensureDirectories(): void {
+    if (!fs.existsSync(this.dataRoot)) {
+      fs.mkdirSync(this.dataRoot, { recursive: true });
+    }
+    if (!fs.existsSync(this.backupDir)) {
+      fs.mkdirSync(this.backupDir, { recursive: true });
+    }
+    for (const dir of Object.values(this.folders)) {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+    }
+  }
+
+  getRecoveryStatus(): RecoveryStatus {
+    return { ...this.recoveryStatus };
+  }
+
+  withLock<T>(fn: () => T | Promise<T>): Promise<T> {
+    const next = this.lockQueue.then(
+      () => fn(),
+      () => fn()
+    );
+    this.lockQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private tryReadValidatedFile(filePath: string): StudioDatabase | null {
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!validateStudioDatabase(parsed)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private quarantineCorruptDb(): string | undefined {
+    if (!fs.existsSync(this.dbPath)) return undefined;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const corruptBackup = path.join(
+      this.backupDir,
+      `studio-db.corrupt.${stamp}.${crypto.randomBytes(3).toString('hex')}.json`
+    );
+    fs.copyFileSync(this.dbPath, corruptBackup);
+    this.recoveryStatus.lastCorruptBackupPath = corruptBackup;
+    console.warn(`[APOCAL STORAGE] Database utama rusak/tidak valid. Backup disimpan di: ${corruptBackup}`);
+    return corruptBackup;
+  }
+
+  loadDb(): StudioDatabase {
+    this.ensureDirectories();
+    let db: StudioDatabase | null = null;
+
+    if (fs.existsSync(this.dbPath)) {
+      db = this.tryReadValidatedFile(this.dbPath);
+      if (!db) {
+        this.quarantineCorruptDb();
+        const recovered = this.tryReadValidatedFile(this.lastValidBackupPath);
+        if (recovered) {
+          db = recovered;
+          this.recoveryStatus.recoveredFromBackup = true;
+          atomicWriteJson(this.dbPath, db);
+          console.info('[APOCAL STORAGE] Database berhasil dipulihkan dari backup valid terakhir.');
+        } else {
+          db = createInitialDb();
+          atomicWriteJson(this.dbPath, db);
+          console.warn('[APOCAL STORAGE] Tidak ada backup valid. Membuat struktur awal baru tanpa menghapus file korup.');
+        }
+      }
+    } else {
+      const recovered = this.tryReadValidatedFile(this.lastValidBackupPath);
+      if (recovered) {
+        db = recovered;
+        this.recoveryStatus.recoveredFromBackup = true;
+        atomicWriteJson(this.dbPath, db);
+      } else {
+        db = createInitialDb();
+        atomicWriteJson(this.dbPath, db);
+        atomicWriteJson(this.lastValidBackupPath, db);
+      }
+    }
+
+    if (!Array.isArray(db.photoGallery)) {
+      db.photoGallery = [];
+    }
+    if (!Array.isArray(db.creditTransactions)) {
+      db.creditTransactions = [];
+    }
+
+    const today = todayIsoDate();
+    let mutated = false;
+    if (db.costGuard.lastResetDate !== today) {
+      db.costGuard.dailyFreeCallsUsed = 0;
+      db.costGuard.lastResetDate = today;
+      mutated = true;
+    }
+    db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
+    if (mutated) {
+      this.saveDb(db);
+    }
+
+    this.recoveryStatus.lastLoadedAt = new Date().toISOString();
+    return db;
+  }
+
+  saveDb(db: StudioDatabase): void {
+    this.ensureDirectories();
+    db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
+    if (!validateStudioDatabase(db)) {
+      throw new Error('Gagal menyimpan database: struktur data tidak memenuhi skema yang valid.');
+    }
+    atomicWriteJson(this.dbPath, db);
+    atomicWriteJson(this.lastValidBackupPath, db);
+  }
+
+  async reserveQuotaSlot(
+    isPaidCall: boolean,
+    meta?: {
+      studio?: StudioTarget;
+      operation?: string;
+      provider?: string;
+      model?: string;
+      unit?: CreditTransaction['unit'];
+    }
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    costGuard: CostGuardState;
+    transactionId?: string;
+  }> {
+    return this.withLock(() => {
+      const db = this.loadDb();
+      const decision = evaluateCostGuard(db.costGuard, isPaidCall);
+      if (!decision.allowed) {
+        return {
+          allowed: false,
+          reason: decision.reason,
+          costGuard: db.costGuard,
+        };
+      }
+      db.costGuard.dailyFreeCallsUsed = Math.max(0, db.costGuard.dailyFreeCallsUsed + 1);
+      const txId = `tx_${crypto.randomBytes(4).toString('hex')}`;
+      const tx: CreditTransaction = {
+        id: txId,
+        timestamp: new Date().toISOString(),
+        studio: meta?.studio ?? 'shared',
+        operation: meta?.operation ?? 'Permintaan AI',
+        provider: meta?.provider ?? (isPaidCall ? 'Google Gemini API (Berbayar)' : 'Google Gemini API'),
+        model: meta?.model ?? 'gemini-4-hydrogen',
+        unit: meta?.unit ?? 'request',
+        estimatedAmount: 1,
+        actualAmount: 0,
+        status: 'reserved',
+        note: 'Slot kuota direservasi sebelum eksekusi.',
+      };
+      db.creditTransactions = [tx, ...(db.creditTransactions ?? [])].slice(0, 80);
+      this.saveDb(db);
+      return {
+        allowed: true,
+        reason: decision.reason,
+        costGuard: db.costGuard,
+        transactionId: txId,
+      };
+    });
+  }
+
+  async settleQuotaSlot(transactionId: string | undefined, tokenCount?: number, note?: string): Promise<void> {
+    if (!transactionId) return;
+    return this.withLock(() => {
+      const db = this.loadDb();
+      const list = db.creditTransactions ?? [];
+      const idx = list.findIndex((t) => t.id === transactionId);
+      if (idx >= 0 && list[idx].status === 'reserved') {
+        list[idx] = {
+          ...list[idx],
+          actualAmount: 1,
+          status: 'settled',
+          tokenCount: typeof tokenCount === 'number' && Number.isFinite(tokenCount) ? tokenCount : undefined,
+          note: note || 'Selesai dengan rekonsiliasi penggunaan aktual.',
+        };
+        db.creditTransactions = list;
+        this.saveDb(db);
+      }
+    });
+  }
+
+  async refundQuotaSlot(transactionId: string | undefined, reason?: string): Promise<void> {
+    return this.withLock(() => {
+      const db = this.loadDb();
+      const list = db.creditTransactions ?? [];
+      if (transactionId) {
+        const idx = list.findIndex((t) => t.id === transactionId);
+        if (idx >= 0 && list[idx].status === 'reserved') {
+          list[idx] = {
+            ...list[idx],
+            actualAmount: 0,
+            status: 'refunded',
+            note: reason || 'Dikembalikan otomatis karena proses gagal sebelum selesai.',
+          };
+          db.creditTransactions = list;
+          db.costGuard.dailyFreeCallsUsed = Math.max(0, db.costGuard.dailyFreeCallsUsed - 1);
+          this.saveDb(db);
+          return;
+        }
+      }
+      if (db.costGuard.dailyFreeCallsUsed > 0) {
+        db.costGuard.dailyFreeCallsUsed = Math.max(0, db.costGuard.dailyFreeCallsUsed - 1);
+        this.saveDb(db);
+      }
+    });
+  }
+
+  async releaseQuotaSlot(): Promise<void> {
+    return this.refundQuotaSlot(undefined, 'Dilepaskan secara manual.');
+  }
+}
+
+export const defaultStorage = new StudioStorage(DATA_ROOT);
+
+export function resolveSafeMediaPath(folder: string, filename: string): string | null {
+  if (!(folder in MEDIA_FOLDERS)) {
+    return null;
+  }
+  const baseDir = MEDIA_FOLDERS[folder as MediaFolderKey];
+  const cleanName = path.basename(filename);
+  if (!cleanName || cleanName !== filename || cleanName.includes('..')) {
+    return null;
+  }
+  const resolved = path.resolve(baseDir, cleanName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+export function resolveAssetOrMediaPath(urlPath: string): string | null {
+  if (urlPath.startsWith('/src/assets/images/')) {
+    const clean = path.basename(urlPath);
+    const baseDir = path.resolve(process.cwd(), 'src', 'assets', 'images');
+    const resolved = path.resolve(baseDir, clean);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
+      return resolved;
+    }
+  }
+  const match = urlPath.match(/^\/api\/media\/([a-z]+)\/([^/?#]+)$/);
+  if (match) {
+    const resolved = resolveSafeMediaPath(match[1], decodeURIComponent(match[2]));
+    if (resolved && fs.existsSync(resolved)) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
+export function loadDb(): StudioDatabase {
+  return defaultStorage.loadDb();
 }
 
 export function saveDb(db: StudioDatabase): void {
-  ensureDirectories();
-  db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
-  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
+  defaultStorage.saveDb(db);
+}
+
+export function reserveQuotaSlot(
+  isPaidCall: boolean,
+  meta?: Parameters<StudioStorage['reserveQuotaSlot']>[1]
+) {
+  return defaultStorage.reserveQuotaSlot(isPaidCall, meta);
+}
+
+export function settleQuotaSlot(transactionId: string | undefined, tokenCount?: number, note?: string) {
+  return defaultStorage.settleQuotaSlot(transactionId, tokenCount, note);
+}
+
+export function refundQuotaSlot(transactionId: string | undefined, reason?: string) {
+  return defaultStorage.refundQuotaSlot(transactionId, reason);
+}
+
+export function releaseQuotaSlot() {
+  return defaultStorage.releaseQuotaSlot();
 }
 
 export function incrementFreeCallUsage(): CostGuardState {
@@ -228,6 +583,57 @@ export function registerDownload(asset: Omit<DownloadAsset, 'id' | 'createdAt'>)
   return created;
 }
 
+export function deleteDownloadAsset(id: string): boolean {
+  const db = loadDb();
+  const target = db.downloads.find((d) => d.id === id);
+  if (!target) return false;
+  const resolved = resolveAssetOrMediaPath(target.url);
+  if (resolved && fs.existsSync(resolved) && resolved.startsWith(DATA_ROOT + path.sep)) {
+    fs.rmSync(resolved, { force: true });
+  }
+  db.downloads = db.downloads.filter((d) => d.id !== id);
+  saveDb(db);
+  return true;
+}
+
+export function addPhotoGalleryItem(item: Omit<PhotoGalleryItem, 'id' | 'createdAt'>): PhotoGalleryItem {
+  const db = loadDb();
+  const created: PhotoGalleryItem = {
+    ...item,
+    id: `pic_${crypto.randomBytes(5).toString('hex')}`,
+    createdAt: new Date().toISOString(),
+  };
+  db.photoGallery = [created, ...(db.photoGallery ?? [])].slice(0, 60);
+  saveDb(db);
+  return created;
+}
+
+export function deletePhotoGalleryItem(id: string): boolean {
+  const db = loadDb();
+  const prev = (db.photoGallery ?? []).length;
+  db.photoGallery = (db.photoGallery ?? []).filter((p) => p.id !== id);
+  saveDb(db);
+  return (db.photoGallery ?? []).length < prev;
+}
+
+export function buildCreditLedgerState(db?: StudioDatabase): CreditLedgerState {
+  const target = db ?? loadDb();
+  const limit = Math.max(1, target.costGuard.dailyFreeCallsLimit);
+  const used = Math.max(0, target.costGuard.dailyFreeCallsUsed);
+  const remaining = Math.max(0, limit - used);
+  return {
+    freeQuotaUnit: 'request',
+    freeQuotaRemaining: remaining,
+    freeQuotaLimit: limit,
+    promoCreditsRemaining: 0,
+    promoCreditsStatus: 'unverified',
+    apocalInternalCredits: remaining * 10,
+    localProcessingCostRp: 0,
+    resetScheduleLabel: `Reset harian (${target.costGuard.lastResetDate || todayIsoDate()})`,
+    transactions: (target.creditTransactions ?? []).slice(0, 40),
+  };
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -247,7 +653,8 @@ export function updateCostGuard(patch: Partial<Pick<CostGuardState, 'allowPaidMo
 }
 
 export function purgeUserMediaAndHistory(): void {
-  ensureDirectories();
+  defaultStorage.ensureDirectories();
+  const existingDb = loadDb();
   for (const folderKey of ['uploads', 'exports', 'audio', 'thumbnails', 'temp'] as MediaFolderKey[]) {
     const dir = MEDIA_FOLDERS[folderKey];
     for (const entry of fs.readdirSync(dir)) {
@@ -255,6 +662,10 @@ export function purgeUserMediaAndHistory(): void {
     }
   }
   const fresh = createInitialDb();
+  // Preserve owner auth credentials so purging media never resets access protection
+  if (existingDb.auth) {
+    fresh.auth = existingDb.auth;
+  }
   saveDb(fresh);
 }
 

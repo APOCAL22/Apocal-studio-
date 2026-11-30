@@ -1,5 +1,29 @@
 export type CapabilityStatus = 'WORKING' | 'DEMO' | 'UNAVAILABLE' | 'NEEDS_CONFIGURATION';
 
+export type ModelIntegrationStatus =
+  | 'ACTIVE'
+  | 'LIMITED'
+  | 'DEMO'
+  | 'UNAVAILABLE'
+  | 'NEEDS_SETUP'
+  | 'NOT_TESTED';
+
+export type StudioTarget = 'photo' | 'video' | 'clips' | 'shared';
+
+export type ProviderSelectionMode = 'smart' | 'manual';
+
+export type StudioTaskType =
+  | 'creative-direction'
+  | 'assistant-chat'
+  | 'video-understanding'
+  | 'audio-transcription'
+  | 'voice-tts'
+  | 'video-render-local'
+  | 'image-edit-local'
+  | 'ai-image-gen'
+  | 'ai-video-gen'
+  | 'ai-music-gen';
+
 export type MomentCategory = 'lucu' | 'emosional' | 'mengejutkan' | 'informatif';
 
 export type AspectRatioOption = '9:16' | '16:9' | '1:1' | '4:3';
@@ -8,13 +32,94 @@ export type ReferenceCategory = 'karakter' | 'produk' | 'gaya' | 'lokasi';
 
 export type MotionInstruction = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'static';
 
-export type StudioTab = 'creative' | 'viral' | 'library' | 'control';
-export type CreativeSubTab = 'storyboard' | 'audio' | 'image' | 'editor';
+export type StudioTab = 'photo' | 'video' | 'clips' | 'projects' | 'settings';
+export type VideoSubTab = 'storyboard' | 'audio' | 'editor';
+export type PhotoToolMode =
+  | 'text-to-image'
+  | 'image-to-image'
+  | 'edit-image'
+  | 'remove-bg'
+  | 'remove-object'
+  | 'upscale'
+  | 'restore'
+  | 'style-transfer'
+  | 'poster-thumbnail'
+  | 'variation';
 
 export interface RouteEntry {
   tab: StudioTab;
-  creativeSubTab: CreativeSubTab;
+  videoSubTab: VideoSubTab;
   viralThumbnailOpen?: boolean;
+  photoEditorOpen?: boolean;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  provider: string;
+  name: string;
+  version: string;
+  studioTargets: StudioTarget[];
+  capabilities: string[];
+  inputTypes: string[];
+  outputTypes: string[];
+  durationLimitLabel: string;
+  resolutionLimitLabel: string;
+  fileLimitLabel: string;
+  integrationStatus: ModelIntegrationStatus;
+  apiStatus: 'ready' | 'missing_key' | 'paid_locked' | 'not_integrated';
+  quotaStatus: 'available' | 'exhausted' | 'unverified' | 'local_unlimited' | 'locked';
+  freeUsageInfo: string;
+  promoCreditInfo: string;
+  rateLimitInfo: string;
+  licenseTerms: string;
+  billingUnit: 'request' | 'token' | 'detik pemrosesan' | 'kredit internal' | 'gratis lokal';
+  isPaidModel: boolean;
+  unavailableReason?: string;
+}
+
+export interface CreditTransaction {
+  id: string;
+  timestamp: string;
+  studio: StudioTarget;
+  operation: string;
+  provider: string;
+  model: string;
+  unit: ModelCatalogEntry['billingUnit'];
+  estimatedAmount: number;
+  actualAmount: number;
+  status: 'reserved' | 'settled' | 'refunded';
+  tokenCount?: number;
+  note: string;
+}
+
+export interface CreditLedgerState {
+  freeQuotaUnit: 'request';
+  freeQuotaRemaining: number;
+  freeQuotaLimit: number;
+  promoCreditsRemaining: number;
+  promoCreditsStatus: 'unverified' | 'none' | 'available';
+  promoExpiresAt?: string;
+  apocalInternalCredits: number;
+  localProcessingCostRp: number;
+  resetScheduleLabel: string;
+  transactions: CreditTransaction[];
+}
+
+export interface PhotoGalleryItem {
+  id: string;
+  title: string;
+  prompt: string;
+  mode: PhotoToolMode;
+  aspectRatio: AspectRatioOption;
+  imageUrl: string;
+  sourceImageUrl?: string;
+  referenceIds: string[];
+  modelUsed: string;
+  providerName: string;
+  isLocalProcessing: boolean;
+  parentId?: string;
+  version: number;
+  createdAt: string;
 }
 
 export interface ReferenceItem {
@@ -35,6 +140,7 @@ export interface StoryboardScene {
   visualPrompt: string;
   motionInstruction: MotionInstruction;
   narration: string;
+  subtitleText?: string;
   cameraAngle: string;
   lightingMood: string;
   durationSec: number;
@@ -87,8 +193,8 @@ export interface ViralMoment {
   reason: string;
   hookLine: string;
   captionLine: string;
-  emotionalPull: number; // 1..10 internal ranking factor
-  clarityScore: number; // 1..10 internal ranking factor
+  emotionalPull: number;
+  clarityScore: number;
 }
 
 export interface ClipCandidate {
@@ -142,11 +248,16 @@ export interface ViralAnalysis {
 export interface CreativeProject {
   id: string;
   title: string;
-  mode: 'creative' | 'viral';
+  mode: 'creative' | 'viral' | 'photo';
   prompt: string;
   plan?: CreativePlan;
   videoInfo?: UploadedVideoInfo;
   viralAnalysis?: ViralAnalysis;
+  photoIds?: string[];
+  sourceFiles?: string[];
+  referenceIdsUsed?: string[];
+  modelsUsed?: string[];
+  creditRequestsUsed?: number;
   audioUrl?: string;
   renderedVideoUrl?: string;
   updatedAt: string;
@@ -157,11 +268,22 @@ export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancell
 export interface JobItem {
   id: string;
   title: string;
-  type: 'creative-plan' | 'voice' | 'transcribe' | 'render-video' | 'viral-analyze' | 'viral-export' | 'thumbnail' | 'video-edit';
+  type:
+    | 'creative-plan'
+    | 'voice'
+    | 'transcribe'
+    | 'render-video'
+    | 'viral-analyze'
+    | 'viral-export'
+    | 'thumbnail'
+    | 'video-edit'
+    | 'photo-gen';
+  studio?: StudioTarget;
   status: JobStatus;
   progress: number;
   detail: string;
   capabilityStatus: CapabilityStatus;
+  modelUsed?: string;
   outputUrl?: string;
   error?: string;
   createdAt: string;
@@ -176,6 +298,7 @@ export interface DownloadAsset {
   mimeType: string;
   sizeLabel: string;
   sourceLabel: string;
+  studio?: StudioTarget;
   createdAt: string;
 }
 
@@ -211,6 +334,15 @@ export interface StudioBootstrapResponse {
   projects: CreativeProject[];
   jobs: JobItem[];
   downloads: DownloadAsset[];
+  photoGallery: PhotoGalleryItem[];
   costGuard: CostGuardState;
+  creditLedger: CreditLedgerState;
   capabilities: CapabilityMatrixItem[];
+  modelCatalog: ModelCatalogEntry[];
+  recovery?: {
+    lastLoadedAt: string;
+    recoveredFromBackup: boolean;
+    lastCorruptBackupPath?: string;
+  };
+  envPasscodeConfigured?: boolean;
 }

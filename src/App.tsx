@@ -3,24 +3,27 @@ import {
   ArrowLeft,
   Clapperboard,
   FolderOpen,
+  Image as ImageIcon,
   RotateCcw,
   Scissors,
-  Sliders,
+  Settings,
   Sparkles,
 } from 'lucide-react';
 import type {
-  CapabilityMatrixItem,
   CostGuardState,
   CreativePlan,
   CreativeProject,
-  CreativeSubTab,
+  CreditLedgerState,
   DownloadAsset,
   JobItem,
+  ModelCatalogEntry,
+  PhotoGalleryItem,
   ReferenceItem,
   RouteEntry,
   StudioBootstrapResponse,
   StudioTab,
   UploadedVideoInfo,
+  VideoSubTab,
   ViralAnalysis,
 } from './shared/types.ts';
 import {
@@ -34,10 +37,13 @@ import {
   routesEqual,
 } from './shared/navigation.ts';
 import { checkSceneContinuity } from './shared/studioLogic.ts';
+import { apiFetch, clearSessionToken, setOnUnauthorized } from './lib/apiFetch.ts';
 import { AssistantDrawer } from './components/AssistantDrawer.tsx';
-import { ControlCenterView } from './components/ControlCenterView.tsx';
-import { CreativeStudioView } from './components/CreativeStudioView.tsx';
-import { LibraryAndProjectsView } from './components/LibraryAndProjectsView.tsx';
+import { AuthGate } from './components/AuthGate.tsx';
+import { PhotoStudioView } from './components/PhotoStudioView.tsx';
+import { ProjectsHubView } from './components/ProjectsHubView.tsx';
+import { SettingsCenterView } from './components/SettingsCenterView.tsx';
+import { VideoStudioView } from './components/VideoStudioView.tsx';
 import { ViralClipStudioView } from './components/ViralClipStudioView.tsx';
 
 interface AutoSaveDraft {
@@ -61,6 +67,18 @@ const DEFAULT_COST_GUARD: CostGuardState = {
   geminiKeyConfigured: false,
 };
 
+const DEFAULT_CREDIT_LEDGER: CreditLedgerState = {
+  freeQuotaUnit: 'request',
+  freeQuotaRemaining: 120,
+  freeQuotaLimit: 120,
+  promoCreditsRemaining: 0,
+  promoCreditsStatus: 'unverified',
+  apocalInternalCredits: 1200,
+  localProcessingCostRp: 0,
+  resetScheduleLabel: 'Reset harian',
+  transactions: [],
+};
+
 export default function App() {
   const [navStack, setNavStack] = useState<RouteEntry[]>(() => {
     if (typeof window !== 'undefined' && window.location.hash) {
@@ -71,19 +89,26 @@ export default function App() {
   });
   const currentRoute = navStack[navStack.length - 1] ?? ROOT_ROUTE;
   const activeTab = currentRoute.tab;
-  const creativeSubTab = currentRoute.creativeSubTab;
+  const videoSubTab = currentRoute.videoSubTab;
   const viralThumbnailOpen = Boolean(currentRoute.viralThumbnailOpen);
   const pushedHistoryRef = useRef<number>(0);
 
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [requiresAuthSetup, setRequiresAuthSetup] = useState(false);
+  const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
 
   const [references, setReferences] = useState<ReferenceItem[]>([]);
   const [projects, setProjects] = useState<CreativeProject[]>([]);
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [downloads, setDownloads] = useState<DownloadAsset[]>([]);
+  const [photoGallery, setPhotoGallery] = useState<PhotoGalleryItem[]>([]);
   const [costGuard, setCostGuard] = useState<CostGuardState>(DEFAULT_COST_GUARD);
-  const [capabilities, setCapabilities] = useState<CapabilityMatrixItem[]>([]);
+  const [creditLedger, setCreditLedger] = useState<CreditLedgerState>(DEFAULT_CREDIT_LEDGER);
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalogEntry[]>([]);
+  const [recovery, setRecovery] = useState<StudioBootstrapResponse['recovery']>(undefined);
 
   // Active workspace state (preserved across navigation + auto-saved)
   const [activeProjectId, setActiveProjectId] = useState<string>('');
@@ -108,6 +133,7 @@ export default function App() {
           dur: s.durationSec,
           mot: s.motionInstruction,
           nar: s.narration,
+          sub: s.subtitleText,
           vis: s.visualPrompt,
         })),
         audioUrl,
@@ -170,7 +196,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Warn before closing tab only if there are genuine unsaved changes not yet synced to server
   useEffect(() => {
     if (!hasUnsavedWork) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -183,22 +208,66 @@ export default function App() {
 
   const fetchBootstrap = useCallback(async () => {
     try {
-      const res = await fetch('/api/studio/bootstrap');
+      const res = await apiFetch('/api/studio/bootstrap');
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as StudioBootstrapResponse;
-      setReferences(data.references);
-      setProjects(data.projects);
-      setJobs(data.jobs);
-      setDownloads(data.downloads);
-      setCostGuard(data.costGuard);
-      setCapabilities(data.capabilities);
+      setReferences(data.references ?? []);
+      setProjects(data.projects ?? []);
+      setJobs(data.jobs ?? []);
+      setDownloads(data.downloads ?? []);
+      setPhotoGallery(data.photoGallery ?? []);
+      setCostGuard(data.costGuard ?? DEFAULT_COST_GUARD);
+      setCreditLedger(data.creditLedger ?? DEFAULT_CREDIT_LEDGER);
+      setModelCatalog(data.modelCatalog ?? []);
+      setRecovery(data.recovery);
+      setAuthenticated(true);
     } finally {
       setLoadingBootstrap(false);
     }
   }, []);
 
+  const checkAuthAndLoad = useCallback(async () => {
+    setAuthChecking(true);
+    try {
+      const res = await apiFetch('/api/auth/status');
+      if (res.ok) {
+        const status = (await res.json()) as {
+          authenticated: boolean;
+          requiresSetup: boolean;
+          envPasscodeConfigured: boolean;
+        };
+        setRequiresAuthSetup(Boolean(status.requiresSetup));
+        setEnvPasscodeConfigured(Boolean(status.envPasscodeConfigured));
+        setAuthenticated(Boolean(status.authenticated));
+        if (status.authenticated) {
+          await fetchBootstrap();
+        } else {
+          setLoadingBootstrap(false);
+        }
+      } else {
+        setLoadingBootstrap(false);
+      }
+    } catch {
+      setLoadingBootstrap(false);
+    } finally {
+      setAuthChecking(false);
+    }
+  }, [fetchBootstrap]);
+
   useEffect(() => {
-    fetchBootstrap();
+    setOnUnauthorized(() => {
+      clearSessionToken();
+      setAuthenticated(false);
+    });
+    return () => setOnUnauthorized(null);
+  }, []);
+
+  useEffect(() => {
+    checkAuthAndLoad();
     try {
       const raw = localStorage.getItem(AUTOSAVE_KEY);
       if (raw) {
@@ -210,7 +279,7 @@ export default function App() {
     } catch {
       // Ignore corrupt local draft
     }
-  }, [fetchBootstrap]);
+  }, [checkAuthAndLoad]);
 
   // Auto-save active draft safely to localStorage + debounced project sync to server
   useEffect(() => {
@@ -248,8 +317,9 @@ export default function App() {
         renderedVideoUrl: renderedVideoUrl || undefined,
         updatedAt: new Date().toISOString(),
       };
+      if (!authenticated) return;
       try {
-        const res = await fetch('/api/projects', {
+        const res = await apiFetch('/api/projects', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ project: proj }),
@@ -272,6 +342,7 @@ export default function App() {
     renderedVideoUrl,
     activeProjectId,
     workspaceSig,
+    authenticated,
   ]);
 
   const handleRestoreDraft = () => {
@@ -288,7 +359,7 @@ export default function App() {
   const handleSaveProject = async (project: CreativeProject) => {
     setActiveProjectId(project.id);
     try {
-      const res = await fetch('/api/projects', {
+      const res = await apiFetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project }),
@@ -310,13 +381,18 @@ export default function App() {
     setAudioUrl(proj.audioUrl || '');
     setRenderedVideoUrl(proj.renderedVideoUrl || '');
     navigateTo({
-      tab: proj.mode === 'viral' ? 'viral' : 'creative',
-      creativeSubTab: 'storyboard',
+      tab: proj.mode === 'viral' ? 'clips' : proj.mode === 'photo' ? 'photo' : 'video',
+      videoSubTab: 'storyboard',
       viralThumbnailOpen: false,
     });
   };
 
-  const handleUseReferenceInStudio = (ref: ReferenceItem, sceneIndex?: number) => {
+  const handleUseReferenceInPhotoStudio = (ref: ReferenceItem) => {
+    setPrompt((prev) => prev || `Foto editorial menggunakan referensi ${ref.name}: ${ref.description}`);
+    navigateTo({ tab: 'photo', videoSubTab: 'storyboard', viralThumbnailOpen: false });
+  };
+
+  const handleUseReferenceInVideoStudio = (ref: ReferenceItem, sceneIndex?: number) => {
     if (activePlan && activePlan.scenes.length > 0) {
       const targetIdx = typeof sceneIndex === 'number' && activePlan.scenes[sceneIndex] ? sceneIndex : 0;
       const nextScenes = activePlan.scenes.map((sc, i) =>
@@ -347,6 +423,7 @@ export default function App() {
             visualPrompt: ref.description,
             motionInstruction: 'zoom-in',
             narration: ref.description,
+            subtitleText: ref.description,
             cameraAngle: 'Medium shot',
             lightingMood: 'Hangat alami',
             durationSec: 4,
@@ -364,35 +441,70 @@ export default function App() {
         createdAt: new Date().toISOString(),
       });
     }
-    navigateTo({ tab: 'creative', creativeSubTab: 'storyboard', viralThumbnailOpen: false });
+    navigateTo({ tab: 'video', videoSubTab: 'storyboard', viralThumbnailOpen: false });
   };
 
   const handleAssetSaved = (asset: DownloadAsset) => {
     setDownloads((prev) => [asset, ...prev.filter((d) => d.id !== asset.id)]);
   };
 
-  const navItems: Array<{ id: StudioTab; label: string; shortLabel: string; icon: typeof Clapperboard }> = [
-    { id: 'creative', label: 'Studio Kreatif', shortLabel: 'Kreatif', icon: Clapperboard },
-    { id: 'viral', label: 'Klip Viral', shortLabel: 'Klip Viral', icon: Scissors },
-    { id: 'library', label: 'Pustaka & Proyek', shortLabel: 'Pustaka', icon: FolderOpen },
-    { id: 'control', label: 'Kontrol & Biaya', shortLabel: 'Kontrol', icon: Sliders },
+  const navItems: Array<{ id: StudioTab; label: string; shortLabel: string; icon: typeof ImageIcon }> = [
+    { id: 'photo', label: 'Foto Studio', shortLabel: 'Foto', icon: ImageIcon },
+    { id: 'video', label: 'Video Studio', shortLabel: 'Video', icon: Clapperboard },
+    { id: 'clips', label: 'Klip Video', shortLabel: 'Klip Video', icon: Scissors },
+    { id: 'projects', label: 'Proyek Saya', shortLabel: 'Proyek', icon: FolderOpen },
   ];
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      clearSessionToken();
+      setAuthenticated(false);
+      setRequiresAuthSetup(false);
+    }
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#F7F7F5] text-[#141413] flex items-center justify-center p-4">
+        <div className="p-6 rounded-2xl bg-white border border-[#E5E5E0] text-sm text-[#5C5C57]">
+          Memeriksa sesi keamanan APOCAL STUDIO...
+        </div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <AuthGate
+        requiresSetup={requiresAuthSetup}
+        envPasscodeConfigured={envPasscodeConfigured}
+        onAuthenticated={() => {
+          setAuthenticated(true);
+          setRequiresAuthSetup(false);
+          setLoadingBootstrap(true);
+          fetchBootstrap();
+        }}
+      />
+    );
+  }
 
   const showBackBar = !isRootRoute(currentRoute);
   const prevRoute = navStack.length > 1 ? navStack[navStack.length - 2] : ROOT_ROUTE;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F7F5] text-[#141413]">
-      {/* Desktop & Mobile Top Navigation Bar (52px mobile / clean 3-zone desktop) */}
+      {/* Top Bar: Brand + 4 Primary Studios + Settings & Assistant */}
       <header className="sticky top-0 z-30 h-[52px] md:h-16 bg-white/95 backdrop-blur-md border-b border-[#E5E5E0]">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-4">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               navigateTo(ROOT_ROUTE);
             }}
-            className="font-display text-lg font-bold tracking-tight text-[#141413] whitespace-nowrap shrink-0"
+            className="font-display text-base sm:text-lg font-bold tracking-tight text-[#141413] whitespace-nowrap shrink-0"
           >
             APOCAL STUDIO
           </a>
@@ -405,7 +517,7 @@ export default function App() {
                 onClick={() =>
                   navigateTo({
                     tab: item.id,
-                    creativeSubTab: item.id === 'creative' ? creativeSubTab : 'storyboard',
+                    videoSubTab: item.id === 'video' ? videoSubTab : 'storyboard',
                     viralThumbnailOpen: false,
                   })
                 }
@@ -420,22 +532,36 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                navigateTo({ tab: 'settings', videoSubTab: 'storyboard', viralThumbnailOpen: false })
+              }
+              aria-label="Pengaturan & AI Provider"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[38px] text-xs font-medium rounded-xl border transition-colors whitespace-nowrap ${
+                activeTab === 'settings'
+                  ? 'bg-[#141413] text-white border-[#141413]'
+                  : 'bg-white text-[#141413] border-[#E5E5E0] hover:border-[#141413]'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Pengaturan</span>
+            </button>
             <button
               type="button"
               onClick={() => setAssistantOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] bg-[#141413] hover:bg-[#2C2C29] text-white text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] bg-[#141413] hover:bg-[#2C2C29] text-white text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#D94826]" />
-              <span>Asisten AI</span>
+              <span>Asisten</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Workspace */}
+      {/* Main Workspace */}
       <main id="top" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 pb-24 md:pb-10 space-y-4">
-        {/* Global Back Navigation Bar (Only on submenus & detail pages, never on root dashboard) */}
         {showBackBar && (
           <div className="flex items-center justify-between gap-3 py-1">
             <button
@@ -486,15 +612,33 @@ export default function App() {
           </div>
         ) : (
           <>
-            {activeTab === 'creative' && (
-              <CreativeStudioView
-                subTab={creativeSubTab}
-                onSubTabChange={(sub: CreativeSubTab) =>
-                  navigateTo({ tab: 'creative', creativeSubTab: sub, viralThumbnailOpen: false })
+            {activeTab === 'photo' && (
+              <PhotoStudioView
+                references={references}
+                photoGallery={photoGallery}
+                costGuard={costGuard}
+                creditLedger={creditLedger}
+                prompt={prompt}
+                onPromptChange={setPrompt}
+                onAssetSaved={handleAssetSaved}
+                onPhotoGalleryChange={setPhotoGallery}
+                onRefreshBootstrap={fetchBootstrap}
+                onNavigateTab={(tab) =>
+                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                }
+              />
+            )}
+
+            {activeTab === 'video' && (
+              <VideoStudioView
+                subTab={videoSubTab}
+                onSubTabChange={(sub: VideoSubTab) =>
+                  navigateTo({ tab: 'video', videoSubTab: sub, viralThumbnailOpen: false })
                 }
                 references={references}
                 downloads={downloads}
                 costGuard={costGuard}
+                creditLedger={creditLedger}
                 prompt={prompt}
                 onPromptChange={setPrompt}
                 activePlan={activePlan}
@@ -507,14 +651,15 @@ export default function App() {
                 onAssetSaved={handleAssetSaved}
                 onRefreshBootstrap={fetchBootstrap}
                 onNavigateTab={(tab) =>
-                  navigateTo({ tab, creativeSubTab: 'storyboard', viralThumbnailOpen: false })
+                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
                 }
               />
             )}
 
-            {activeTab === 'viral' && (
+            {activeTab === 'clips' && (
               <ViralClipStudioView
                 costGuard={costGuard}
+                creditLedger={creditLedger}
                 references={references}
                 videoInfo={videoInfo}
                 onVideoInfoChange={setVideoInfo}
@@ -522,30 +667,38 @@ export default function App() {
                 onAnalysisChange={setViralAnalysis}
                 showThumbStudio={viralThumbnailOpen}
                 onShowThumbStudioChange={(open) =>
-                  navigateTo({ tab: 'viral', creativeSubTab: 'storyboard', viralThumbnailOpen: open })
+                  navigateTo({ tab: 'clips', videoSubTab: 'storyboard', viralThumbnailOpen: open })
                 }
                 onAssetSaved={handleAssetSaved}
                 onRefreshBootstrap={fetchBootstrap}
+                onNavigateTab={(tab) =>
+                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                }
               />
             )}
 
-            {activeTab === 'library' && (
-              <LibraryAndProjectsView
+            {activeTab === 'projects' && (
+              <ProjectsHubView
                 references={references}
                 projects={projects}
                 jobs={jobs}
                 downloads={downloads}
                 activeScenes={activePlan?.scenes ?? []}
-                onUseReferenceInStudio={handleUseReferenceInStudio}
+                onUseReferenceInVideoStudio={handleUseReferenceInVideoStudio}
+                onUseReferenceInPhotoStudio={handleUseReferenceInPhotoStudio}
                 onLoadProject={handleLoadProject}
                 onRefreshBootstrap={fetchBootstrap}
               />
             )}
 
-            {activeTab === 'control' && (
-              <ControlCenterView
+            {activeTab === 'settings' && (
+              <SettingsCenterView
                 costGuard={costGuard}
-                capabilities={capabilities}
+                creditLedger={creditLedger}
+                modelCatalog={modelCatalog}
+                recovery={recovery}
+                envPasscodeConfigured={envPasscodeConfigured}
+                onLogout={handleLogout}
                 onRefreshBootstrap={fetchBootstrap}
               />
             )}
@@ -553,7 +706,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Android Thumb-Zone Bottom Tab Bar (64px) */}
+      {/* Mobile Android 4 Primary Menus Bottom Bar (64px) */}
       <nav
         aria-label="Navigasi Bawah"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 backdrop-blur-md border-t border-[#E5E5E0] grid grid-cols-4 items-center"
@@ -568,7 +721,7 @@ export default function App() {
               onClick={() =>
                 navigateTo({
                   tab: item.id,
-                  creativeSubTab: item.id === 'creative' ? creativeSubTab : 'storyboard',
+                  videoSubTab: item.id === 'video' ? videoSubTab : 'storyboard',
                   viralThumbnailOpen: false,
                 })
               }
@@ -583,13 +736,13 @@ export default function App() {
         })}
       </nav>
 
-      {/* Central AI Assistant Slide-over / Bottom Sheet */}
+      {/* Central AI Assistant */}
       <AssistantDrawer
         open={assistantOpen}
         onClose={() => setAssistantOpen(false)}
         activeTab={activeTab}
         onApplySuggestion={(tab, suggestedPrompt) => {
-          navigateTo({ tab, creativeSubTab: 'storyboard', viralThumbnailOpen: false });
+          navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false });
           if (suggestedPrompt) setPrompt(suggestedPrompt);
         }}
       />

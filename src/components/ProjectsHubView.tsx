@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import {
-  Check,
   CheckCircle2,
   Clock,
   Download,
   Eye,
+  Film,
   FolderOpen,
+  Image as ImageIcon,
+  Info,
   Layers,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -22,29 +25,32 @@ import type {
   StoryboardScene,
 } from '../shared/types.ts';
 import { matchReferencesForPrompt } from '../shared/studioLogic.ts';
-import { StatusTag } from './StatusTag.tsx';
+import { apiFetch } from '../lib/apiFetch.ts';
+import { ModelStatusBadge } from './StatusTag.tsx';
 
-interface LibraryAndProjectsViewProps {
+interface ProjectsHubViewProps {
   references: ReferenceItem[];
   projects: CreativeProject[];
   jobs: JobItem[];
   downloads: DownloadAsset[];
   activeScenes?: StoryboardScene[];
-  onUseReferenceInStudio: (ref: ReferenceItem, sceneIndex?: number) => void;
+  onUseReferenceInVideoStudio: (ref: ReferenceItem, sceneIndex?: number) => void;
+  onUseReferenceInPhotoStudio: (ref: ReferenceItem) => void;
   onLoadProject: (project: CreativeProject) => void;
   onRefreshBootstrap: () => void;
 }
 
-export function LibraryAndProjectsView({
+export function ProjectsHubView({
   references,
   projects,
   jobs,
   downloads,
   activeScenes = [],
-  onUseReferenceInStudio,
+  onUseReferenceInVideoStudio,
+  onUseReferenceInPhotoStudio,
   onLoadProject,
   onRefreshBootstrap,
-}: LibraryAndProjectsViewProps) {
+}: ProjectsHubViewProps) {
   const [name, setName] = useState('');
   const [category, setCategory] = useState<ReferenceCategory>('karakter');
   const [description, setDescription] = useState('');
@@ -58,6 +64,7 @@ export function LibraryAndProjectsView({
   const [searchQuery, setSearchQuery] = useState('');
   const [previewRef, setPreviewRef] = useState<ReferenceItem | null>(null);
   const [targetSceneIndex, setTargetSceneIndex] = useState<number>(0);
+  const [detailProject, setDetailProject] = useState<CreativeProject | null>(null);
 
   const filteredRefs = references.filter((ref) => {
     const matchesCat = categoryFilter === 'all' || ref.category === categoryFilter;
@@ -87,7 +94,7 @@ export function LibraryAndProjectsView({
       form.append('tags', tags.trim());
       form.append('image', imageFile);
 
-      const res = await fetch('/api/references', { method: 'POST', body: form });
+      const res = await apiFetch('/api/references', { method: 'POST', body: form });
       const json = (await res.json()) as { error?: string };
       if (!res.ok) {
         throw new Error(json.error || 'Gagal menyimpan referensi.');
@@ -106,38 +113,134 @@ export function LibraryAndProjectsView({
   };
 
   const handleDeleteReference = async (id: string) => {
-    await fetch(`/api/references/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/references/${id}`, { method: 'DELETE' });
     if (previewRef?.id === id) setPreviewRef(null);
     onRefreshBootstrap();
   };
 
   const handleDeleteProject = async (id: string) => {
-    await fetch(`/api/projects/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/projects/${id}`, { method: 'DELETE' });
+    if (detailProject?.id === id) setDetailProject(null);
+    onRefreshBootstrap();
+  };
+
+  const handleDeleteDownload = async (id: string) => {
+    await apiFetch(`/api/downloads/${id}`, { method: 'DELETE' });
     onRefreshBootstrap();
   };
 
   const handleCancelJob = async (id: string) => {
-    await fetch(`/api/jobs/${id}/cancel`, { method: 'POST' });
+    await apiFetch(`/api/jobs/${id}/cancel`, { method: 'POST' });
     onRefreshBootstrap();
+  };
+
+  const handleRetryJob = async (id: string) => {
+    await apiFetch(`/api/jobs/${id}/retry`, { method: 'POST' });
+    onRefreshBootstrap();
+  };
+
+  const getModeLabel = (mode: CreativeProject['mode']) => {
+    if (mode === 'photo') return 'Foto Studio';
+    if (mode === 'viral') return 'Klip Video';
+    return 'Video Studio';
   };
 
   return (
     <div className="space-y-6">
-      {/* Section 1: Reference Image Library & Character Consistency */}
+      {/* Section 1: Riwayat Proyek & Detail Terpadu */}
       <section className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E5E0]">
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-[#141413]">Pustaka Gambar Referensi & Konsistensi</h2>
-              <StatusTag status="WORKING" />
-            </div>
+            <h1 className="text-lg font-semibold text-[#141413] flex items-center gap-2">
+              <FolderOpen className="w-5 h-5 text-[#D94826]" />
+              <span>Proyek Saya ({projects.length})</span>
+            </h1>
             <p className="text-xs text-[#5C5C57] mt-0.5">
-              Simpan foto karakter, produk, atau lokasi. Pada mode gratis, foto referensi dipilih dan dipakai ulang di adegan storyboard bersama catatan konsistensi (bukan sintesis pose generatif baru).
+              Pusat proyek terpadu lintas Foto Studio, Video Studio, dan Klip Video lengkap dengan berkas sumber, referensi, model AI, dan riwayat output.
             </p>
           </div>
         </div>
 
-        {/* Category Filter + Search Bar */}
+        {projects.length === 0 ? (
+          <div className="p-6 rounded-xl bg-[#F7F7F5] text-center text-xs text-[#5C5C57]">
+            Proyek yang Anda buat di Foto Studio, Video Studio, atau Klip Video otomatis tersimpan di sini.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {projects.map((proj) => (
+              <div
+                key={proj.id}
+                className="p-3.5 rounded-xl border border-[#E5E5E0] bg-white flex flex-col justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[#5C5C57]">
+                    <span className="font-semibold text-[#D94826]">{getModeLabel(proj.mode)}</span>
+                    <span>{new Date(proj.updatedAt).toLocaleString('id-ID')}</span>
+                  </div>
+                  <h2 className="text-sm font-semibold text-[#141413] truncate mt-0.5">{proj.title}</h2>
+                  <p className="text-xs text-[#5C5C57] line-clamp-2 mt-0.5">{proj.prompt}</p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5C5C57] mt-2 font-mono">
+                    {proj.plan?.scenes?.length ? <span>{proj.plan.scenes.length} adegan</span> : null}
+                    {proj.plan?.scenes?.length && proj.viralAnalysis?.candidates?.length ? (
+                      <span aria-hidden="true">·</span>
+                    ) : null}
+                    {proj.viralAnalysis?.candidates?.length ? (
+                      <span>{proj.viralAnalysis.candidates.length} kandidat klip</span>
+                    ) : null}
+                    {proj.modelsUsed?.length ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Model: {proj.modelsUsed.join(', ')}</span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#ECECE7]">
+                  <button
+                    type="button"
+                    onClick={() => onLoadProject(proj)}
+                    className="flex-1 min-h-[38px] px-3 text-xs font-semibold bg-[#141413] text-white rounded-lg hover:bg-[#2C2C29]"
+                  >
+                    Buka di Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailProject(proj)}
+                    className="min-h-[38px] px-3 inline-flex items-center gap-1 text-xs font-medium bg-[#F7F7F5] hover:bg-[#ECECE7] rounded-lg"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                    <span>Detail</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Hapus proyek ${proj.title}`}
+                    onClick={() => handleDeleteProject(proj.id)}
+                    className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-lg"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: Pustaka Karakter & Referensi Lintas Studio */}
+      <section className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E5E0]">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold text-[#141413]">Pustaka Karakter & Referensi</h2>
+              <ModelStatusBadge status="ACTIVE" />
+            </div>
+            <p className="text-xs text-[#5C5C57] mt-0.5">
+              Dipakai bersama oleh Foto Studio & Video Studio. Pada mode Rp 0, referensi dipakai ulang dengan catatan konsistensi (tanpa sintesis pose berbayar).
+            </p>
+          </div>
+        </div>
+
         <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between bg-[#F7F7F5] p-3 rounded-xl">
           <div className="flex flex-wrap items-center gap-1.5">
             {([
@@ -184,7 +287,6 @@ export function LibraryAndProjectsView({
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Reference Cards */}
           <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {filteredRefs.length === 0 ? (
               <div className="sm:col-span-2 p-6 rounded-xl bg-[#F7F7F5] text-center text-xs text-[#5C5C57]">
@@ -208,7 +310,6 @@ export function LibraryAndProjectsView({
                     <img
                       src={ref.imageUrl}
                       alt={ref.name}
-                      referrerPolicy="no-referrer"
                       className="w-full h-44 object-cover object-top bg-[#EFECE6]"
                     />
                   </button>
@@ -229,9 +330,7 @@ export function LibraryAndProjectsView({
                       <p className="text-xs text-[#5C5C57] mt-0.5 line-clamp-2">{ref.description}</p>
                     </div>
                     <div className="pt-2 border-t border-[#ECECE7] space-y-2">
-                      <p className="text-[11px] text-[#5C5C57]">
-                        Konsistensi: {ref.consistencyNotes}
-                      </p>
+                      <p className="text-[11px] text-[#5C5C57]">Konsistensi: {ref.consistencyNotes}</p>
                       <button
                         type="button"
                         onClick={() => {
@@ -241,7 +340,7 @@ export function LibraryAndProjectsView({
                         className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] rounded-lg"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        <span>Pratinjau & Gunakan</span>
+                        <span>Pratinjau & Pakai di Studio</span>
                       </button>
                     </div>
                   </div>
@@ -322,19 +421,18 @@ export function LibraryAndProjectsView({
         </div>
       </section>
 
-      {/* Section 2: Download Center + Job Queue + Project History */}
+      {/* Section 3: Pusat Unduhan & Antrean Pekerjaan */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Download Center */}
         <section className="lg:col-span-6 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between pb-2 border-b border-[#E5E5E0]">
-            <h3 className="text-base font-semibold text-[#141413] flex items-center gap-2">
+            <h2 className="text-base font-semibold text-[#141413] flex items-center gap-2">
               <Download className="w-4 h-4 text-[#D94826]" />
               <span>Pusat Unduhan ({downloads.length})</span>
-            </h3>
+            </h2>
           </div>
           {downloads.length === 0 ? (
             <p className="text-xs text-[#5C5C57] py-4">
-              Belum ada hasil unduhan. Video, suara narasi, klip viral, thumbnail, dan file .SRT Anda akan muncul di sini.
+              Belum ada hasil unduhan. Hasil Foto, Video MP4, Audio WAV, Klip Video, Thumbnail, dan .SRT muncul di sini.
             </p>
           ) : (
             <div className="divide-y divide-[#ECECE7] max-h-80 overflow-y-auto">
@@ -346,107 +444,83 @@ export function LibraryAndProjectsView({
                       {asset.sourceLabel} · {asset.sizeLabel}
                     </p>
                   </div>
-                  <a
-                    href={`${asset.url}?download=1`}
-                    download={asset.name}
-                    className="shrink-0 min-h-[40px] inline-flex items-center gap-1.5 px-3 bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] text-xs font-medium rounded-lg"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Unduh</span>
-                  </a>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={`${asset.url}?download=1`}
+                      download={asset.name}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] text-xs font-medium rounded-lg"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Unduh</span>
+                    </a>
+                    <button
+                      type="button"
+                      aria-label={`Hapus unduhan ${asset.name}`}
+                      onClick={() => handleDeleteDownload(asset.id)}
+                      className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center text-[#5C5C57] hover:text-rose-700 rounded-lg"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
         </section>
 
-        {/* Job Queue & Project History */}
-        <section className="lg:col-span-6 space-y-6">
-          <div className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
-            <h3 className="text-base font-semibold text-[#141413] flex items-center gap-2 pb-2 border-b border-[#E5E5E0]">
-              <Layers className="w-4 h-4 text-[#D94826]" />
-              <span>Antrean Pekerjaan ({jobs.length})</span>
-            </h3>
-            {jobs.length === 0 ? (
-              <p className="text-xs text-[#5C5C57] py-2">Belum ada pekerjaan berjalan.</p>
-            ) : (
-              <div className="divide-y divide-[#ECECE7] max-h-56 overflow-y-auto">
-                {jobs.slice(0, 8).map((job) => (
-                  <div key={job.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        {job.status === 'completed' ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                        ) : job.status === 'failed' || job.status === 'cancelled' ? (
-                          <XCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
-                        ) : (
-                          <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                        )}
-                        <span className="font-semibold text-[#141413] truncate">{job.title}</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C57] truncate mt-0.5">{job.detail}</p>
+        <section className="lg:col-span-6 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
+          <h2 className="text-base font-semibold text-[#141413] flex items-center gap-2 pb-2 border-b border-[#E5E5E0]">
+            <Layers className="w-4 h-4 text-[#D94826]" />
+            <span>Antrean Pekerjaan ({jobs.length})</span>
+          </h2>
+          {jobs.length === 0 ? (
+            <p className="text-xs text-[#5C5C57] py-4">Belum ada pekerjaan berjalan.</p>
+          ) : (
+            <div className="divide-y divide-[#ECECE7] max-h-80 overflow-y-auto">
+              {jobs.slice(0, 12).map((job) => (
+                <div key={job.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs">
+                      {job.status === 'completed' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      ) : job.status === 'failed' || job.status === 'cancelled' ? (
+                        <XCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      )}
+                      <span className="font-semibold text-[#141413] truncate">{job.title}</span>
                     </div>
+                    <p className="text-[11px] text-[#5C5C57] truncate mt-0.5">{job.detail}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {job.status === 'running' && (
                       <button
                         type="button"
                         onClick={() => handleCancelJob(job.id)}
-                        className="shrink-0 px-2.5 min-h-[36px] text-xs font-medium text-rose-700 bg-rose-50 rounded-lg"
+                        className="px-2.5 min-h-[36px] text-xs font-medium text-rose-700 bg-rose-50 rounded-lg"
                       >
                         Batalkan
                       </button>
                     )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
-            <h3 className="text-base font-semibold text-[#141413] flex items-center gap-2 pb-2 border-b border-[#E5E5E0]">
-              <FolderOpen className="w-4 h-4 text-[#D94826]" />
-              <span>Riwayat Proyek ({projects.length})</span>
-            </h3>
-            {projects.length === 0 ? (
-              <p className="text-xs text-[#5C5C57] py-2">
-                Proyek yang Anda buat otomatis tersimpan di sini agar dapat dibuka kembali kapan saja.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#ECECE7] max-h-56 overflow-y-auto">
-                {projects.map((proj) => (
-                  <div key={proj.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#141413] truncate">{proj.title}</p>
-                      <p className="text-[11px] text-[#5C5C57] truncate">
-                        {proj.mode === 'creative' ? 'Studio Kreatif' : 'Klip Viral'} ·{' '}
-                        {new Date(proj.updatedAt).toLocaleString('id-ID')}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    {(job.status === 'failed' || job.status === 'cancelled') && (
                       <button
                         type="button"
-                        onClick={() => onLoadProject(proj)}
-                        className="px-3 min-h-[38px] text-xs font-medium bg-[#F7F7F5] hover:bg-[#ECECE7] rounded-lg"
+                        onClick={() => handleRetryJob(job.id)}
+                        className="inline-flex items-center gap-1 px-2.5 min-h-[36px] text-xs font-medium text-[#141413] bg-[#F7F7F5] hover:bg-[#ECECE7] rounded-lg"
                       >
-                        Buka
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Siapkan Ulang</span>
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Hapus proyek ${proj.title}`}
-                        onClick={() => handleDeleteProject(proj.id)}
-                        className="p-2 text-[#5C5C57] hover:text-rose-700 rounded-lg min-h-[38px] min-w-[38px] flex items-center justify-center"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    )}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
-      {/* Reference Preview Modal with explicit "Gunakan di Storyboard" action */}
+      {/* Reference Preview Modal -> Explicit Choose Studio Target */}
       {previewRef && (
         <div
           role="dialog"
@@ -472,7 +546,7 @@ export function LibraryAndProjectsView({
               <img
                 src={previewRef.imageUrl}
                 alt={previewRef.name}
-                className="w-full max-h-[300px] object-contain rounded-xl bg-[#F7F7F5]"
+                className="w-full max-h-[280px] object-contain rounded-xl bg-[#F7F7F5]"
               />
               <div className="text-xs space-y-1">
                 <p className="text-[#141413] font-medium">{previewRef.description}</p>
@@ -485,7 +559,7 @@ export function LibraryAndProjectsView({
               {activeScenes.length > 0 && (
                 <div className="text-xs">
                   <label htmlFor="ref-target-scene" className="block text-[#5C5C57] mb-1">
-                    Pasang ke Adegan Storyboard Aktif:
+                    Adegan Target (jika dipakai di Video Studio):
                   </label>
                   <select
                     id="ref-target-scene"
@@ -502,24 +576,109 @@ export function LibraryAndProjectsView({
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    onUseReferenceInStudio(previewRef, activeScenes.length > 0 ? targetSceneIndex : undefined);
+                    onUseReferenceInPhotoStudio(previewRef);
                     setPreviewRef(null);
                   }}
-                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 bg-[#D94826] hover:bg-[#BF3B1C] text-white text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 bg-[#141413] hover:bg-[#2C2C29] text-white text-xs font-semibold rounded-xl"
                 >
-                  <Check className="w-4 h-4" />
-                  <span>Gunakan di Storyboard</span>
+                  <ImageIcon className="w-4 h-4" />
+                  <span>Pakai di Foto Studio</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewRef(null)}
-                  className="min-h-[44px] px-4 bg-[#F7F7F5] text-[#141413] text-xs font-medium rounded-xl"
+                  onClick={() => {
+                    onUseReferenceInVideoStudio(
+                      previewRef,
+                      activeScenes.length > 0 ? targetSceneIndex : undefined
+                    );
+                    setPreviewRef(null);
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 bg-[#D94826] hover:bg-[#BF3B1C] text-white text-xs font-semibold rounded-xl"
                 >
-                  Tutup
+                  <Film className="w-4 h-4" />
+                  <span>Pakai di Video Studio</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Project Detail Modal */}
+      {detailProject && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Detail Proyek ${detailProject.title}`}
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[85vh] overflow-y-auto border border-[#E5E5E0] shadow-xl">
+            <div className="px-4 py-3 border-b border-[#E5E5E0] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#141413]">{detailProject.title}</h3>
+              <button
+                type="button"
+                aria-label="Tutup detail proyek"
+                onClick={() => setDetailProject(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-[#F7F7F5]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <p>
+                <strong className="text-[#141413]">Studio: </strong>
+                {getModeLabel(detailProject.mode)}
+              </p>
+              <p>
+                <strong className="text-[#141413]">Prompt Utama: </strong>
+                <span className="text-[#5C5C57]">{detailProject.prompt}</span>
+              </p>
+              {detailProject.videoInfo && (
+                <p>
+                  <strong className="text-[#141413]">Video Sumber: </strong>
+                  <span className="font-mono">{detailProject.videoInfo.originalName}</span>
+                </p>
+              )}
+              {detailProject.modelsUsed?.length ? (
+                <p>
+                  <strong className="text-[#141413]">Model AI Digunakan: </strong>
+                  <span className="font-mono">{detailProject.modelsUsed.join(', ')}</span>
+                </p>
+              ) : null}
+              {detailProject.audioUrl && (
+                <p>
+                  <strong className="text-[#141413]">Audio Narasi: </strong>
+                  <a href={detailProject.audioUrl} target="_blank" rel="noreferrer" className="text-[#D94826] underline">
+                    Putar Audio
+                  </a>
+                </p>
+              )}
+              {detailProject.renderedVideoUrl && (
+                <p>
+                  <strong className="text-[#141413]">Output Video: </strong>
+                  <a
+                    href={`${detailProject.renderedVideoUrl}?download=1`}
+                    download
+                    className="text-[#D94826] underline"
+                  >
+                    Unduh MP4
+                  </a>
+                </p>
+              )}
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLoadProject(detailProject);
+                    setDetailProject(null);
+                  }}
+                  className="flex-1 min-h-[42px] bg-[#D94826] text-white font-semibold rounded-xl"
+                >
+                  Buka Kembali di Studio
                 </button>
               </div>
             </div>

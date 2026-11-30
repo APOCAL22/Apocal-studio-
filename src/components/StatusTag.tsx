@@ -1,4 +1,4 @@
-import type { CapabilityStatus, MomentCategory } from '../shared/types.ts';
+import type { CapabilityStatus, ModelIntegrationStatus, MomentCategory } from '../shared/types.ts';
 
 export function StatusTag({ status }: { status: CapabilityStatus }) {
   const styles: Record<CapabilityStatus, string> = {
@@ -13,6 +13,34 @@ export function StatusTag({ status }: { status: CapabilityStatus }) {
     DEMO: 'DEMO',
     UNAVAILABLE: 'UNAVAILABLE',
     NEEDS_CONFIGURATION: 'NEEDS CONFIGURATION',
+  };
+
+  return (
+    <span
+      className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium tracking-wide border rounded ${styles[status]} whitespace-nowrap shrink-0`}
+    >
+      {labels[status]}
+    </span>
+  );
+}
+
+export function ModelStatusBadge({ status }: { status: ModelIntegrationStatus }) {
+  const styles: Record<ModelIntegrationStatus, string> = {
+    ACTIVE: 'border-emerald-700/25 bg-emerald-50 text-emerald-800',
+    LIMITED: 'border-amber-700/25 bg-amber-50 text-amber-800',
+    DEMO: 'border-sky-700/25 bg-sky-50 text-sky-800',
+    UNAVAILABLE: 'border-rose-700/25 bg-rose-50 text-rose-800',
+    NEEDS_SETUP: 'border-stone-300 bg-stone-100 text-stone-700',
+    NOT_TESTED: 'border-purple-700/25 bg-purple-50 text-purple-800',
+  };
+
+  const labels: Record<ModelIntegrationStatus, string> = {
+    ACTIVE: 'ACTIVE',
+    LIMITED: 'LIMITED',
+    DEMO: 'DEMO',
+    UNAVAILABLE: 'UNAVAILABLE',
+    NEEDS_SETUP: 'NEEDS SETUP',
+    NOT_TESTED: 'NOT TESTED',
   };
 
   return (

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { CapabilityStatus, JobItem } from '../src/shared/types.ts';
+import type { CapabilityStatus, JobItem, StudioTarget } from '../src/shared/types.ts';
 import { loadDb, saveDb } from './storage.ts';
 
 const activeControllers = new Map<string, AbortController>();
@@ -8,6 +8,8 @@ export function createJob(params: {
   title: string;
   type: JobItem['type'];
   capabilityStatus: CapabilityStatus;
+  studio?: StudioTarget;
+  modelUsed?: string;
   detail?: string;
 }): { job: JobItem; signal: AbortSignal } {
   const db = loadDb();
@@ -16,6 +18,8 @@ export function createJob(params: {
     id: `job_${crypto.randomBytes(4).toString('hex')}`,
     title: params.title,
     type: params.type,
+    studio: params.studio,
+    modelUsed: params.modelUsed,
     status: 'running',
     progress: 10,
     detail: params.detail || 'Memulai proses...',
@@ -62,6 +66,19 @@ export function cancelJob(id: string): JobItem | null {
   return updateJob(id, {
     status: 'cancelled',
     detail: 'Dibatalkan oleh pengguna.',
+  });
+}
+
+export function markJobQueuedForRetry(id: string): JobItem | null {
+  const db = loadDb();
+  const found = db.jobs.find((j) => j.id === id);
+  if (!found) return null;
+  if (found.status === 'running') return found;
+  return updateJob(id, {
+    status: 'queued',
+    progress: 0,
+    error: undefined,
+    detail: 'Disiapkan untuk dijalankan ulang dari studio terkait.',
   });
 }
 

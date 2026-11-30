@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { ArrowRight, Send, Sparkles, X } from 'lucide-react';
-import type { AssistantMessage } from '../shared/types.ts';
+import type { AssistantMessage, StudioTab } from '../shared/types.ts';
+import { apiFetch } from '../lib/apiFetch.ts';
 
 interface AssistantDrawerProps {
   open: boolean;
   onClose: () => void;
-  activeTab: string;
-  onApplySuggestion: (tab: 'creative' | 'viral' | 'library' | 'control', prompt?: string) => void;
+  activeTab: StudioTab;
+  onApplySuggestion: (tab: StudioTab, prompt?: string) => void;
 }
 
 export function AssistantDrawer({
@@ -19,7 +20,7 @@ export function AssistantDrawer({
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Halo! Saya Asisten Kreatif APOCAL STUDIO. Ceritakan saja video atau klip apa yang ingin Anda buat, nanti saya bantu arahkan.',
+      text: 'Halo! Saya Asisten Kreatif APOCAL STUDIO. Ceritakan saja foto, video, atau klip apa yang ingin Anda buat, nanti saya bantu arahkan ke studio yang tepat.',
       createdAt: new Date().toISOString(),
     },
   ]);
@@ -44,14 +45,14 @@ export function AssistantDrawer({
     setSending(true);
 
     try {
-      const res = await fetch('/api/assistant/chat', {
+      const res = await apiFetch('/api/assistant/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: text, activeTab }),
       });
       const json = (await res.json()) as {
         reply?: string;
-        suggestedTab?: 'creative' | 'viral' | 'library' | 'control';
+        suggestedTab?: StudioTab;
         suggestedPrompt?: string;
         error?: string;
       };
