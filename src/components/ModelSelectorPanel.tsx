@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Coins, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Coins, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
 import type {
   CostGuardState,
   CreditLedgerState,
@@ -7,7 +7,7 @@ import type {
   StudioTarget,
   StudioTaskType,
 } from '../shared/types.ts';
-import { directSmartAI } from '../shared/studioLogic.ts';
+import { buildModelCatalog, directSmartAI } from '../shared/studioLogic.ts';
 import { ModelStatusBadge } from './StatusTag.tsx';
 
 interface ModelSelectorPanelProps {
@@ -39,6 +39,16 @@ export function ModelSelectorPanel({
   onQuotaConfirmedChange,
   onNavigateSettings,
 }: ModelSelectorPanelProps) {
+  const [showQuotaDetails, setShowQuotaDetails] = useState(false);
+
+  const studioModels = useMemo(
+    () =>
+      buildModelCatalog(costGuard, creditLedger).filter((m) =>
+        m.studioTargets.includes(studio)
+      ),
+    [studio, costGuard, creditLedger]
+  );
+
   const plan = useMemo(
     () =>
       directSmartAI({
@@ -53,53 +63,36 @@ export function ModelSelectorPanel({
     [studio, task, prompt, selectionMode, manualModelId, costGuard, creditLedger]
   );
 
-  // Filter compatible models for manual mode dropdown
-  const studioModels = useMemo(() => {
-    const res = directSmartAI({
-      studio,
-      task,
-      prompt: '',
-      selectionMode: 'smart',
-      costGuard,
-      creditLedger,
-    });
-    void res;
-    // Use buildModelCatalog indirectly through allowed targets by importing? Actually pass filtered choices:
-    return [plan.selectedModel, plan.fallbackModel].filter(
-      (x): x is NonNullable<typeof x> => Boolean(x)
-    );
-  }, [studio, task, costGuard, creditLedger, plan.selectedModel, plan.fallbackModel]);
-
   const needsQuotaConfirm = plan.estimatedUsage > 0 && plan.allowed;
 
   return (
-    <div className="p-3.5 rounded-xl bg-[#F7F7F5] border border-[#E5E5E0] space-y-3 text-xs">
-      {/* Row 1: Smart Mode vs Manual Mode Switch */}
+    <div className="p-3 rounded-xl bg-[#1B1E26] space-y-2.5 text-xs">
+      {/* Smart Mode vs Manual Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-[#141413]">
-          <Cpu className="w-3.5 h-3.5 text-[#D94826]" />
-          <span>Pemilihan AI</span>
+        <div className="flex items-center gap-1.5 font-medium text-[#D1D5DB]">
+          <Cpu className="w-3.5 h-3.5 text-[#E55331]" />
+          <span>Model AI</span>
         </div>
-        <div className="inline-flex p-0.5 rounded-lg bg-white border border-[#E5E5E0]">
+        <div className="inline-flex p-0.5 rounded-lg bg-[#14161B]">
           <button
             type="button"
             onClick={() => onSelectionModeChange('smart')}
-            className={`px-2.5 min-h-[32px] rounded-md text-[11px] font-semibold transition-colors inline-flex items-center gap-1 ${
+            className={`px-2.5 min-h-[32px] rounded-md text-[11px] font-medium transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
               selectionMode === 'smart'
-                ? 'bg-[#141413] text-white'
-                : 'text-[#5C5C57] hover:text-[#141413]'
+                ? 'bg-[#E55331] text-white'
+                : 'text-[#9CA3AF] hover:text-white'
             }`}
           >
             <Sparkles className="w-3 h-3" />
-            <span>Smart Mode</span>
+            <span>Smart</span>
           </button>
           <button
             type="button"
             onClick={() => onSelectionModeChange('manual')}
-            className={`px-2.5 min-h-[32px] rounded-md text-[11px] font-semibold transition-colors ${
+            className={`px-2.5 min-h-[32px] rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
               selectionMode === 'manual'
-                ? 'bg-[#141413] text-white'
-                : 'text-[#5C5C57] hover:text-[#141413]'
+                ? 'bg-[#252932] text-white'
+                : 'text-[#9CA3AF] hover:text-white'
             }`}
           >
             <span>Manual</span>
@@ -107,119 +100,114 @@ export function ModelSelectorPanel({
         </div>
       </div>
 
-      {/* Selected Model Card */}
-      <div className="p-2.5 rounded-lg bg-white border border-[#E5E5E0] space-y-1.5">
+      {/* Selected Model Info */}
+      <div className="pt-2 border-t border-[#252932] space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="font-semibold text-[#141413] truncate">{plan.selectedModel.name}</p>
-            <p className="text-[11px] text-[#5C5C57] truncate">
+            <p className="font-semibold text-[#F3F4F6] truncate">{plan.selectedModel.name}</p>
+            <p className="text-[11px] text-[#9CA3AF] truncate">
               {plan.selectedModel.provider} · {plan.selectedModel.version}
             </p>
           </div>
           <ModelStatusBadge status={plan.selectedModel.integrationStatus} />
         </div>
 
-        {selectionMode === 'manual' && studioModels.length > 0 && (
-          <div className="pt-1">
-            <label className="block text-[11px] text-[#5C5C57] mb-1">
-              Pilih model manual untuk tugas ini:
-            </label>
-            <select
-              aria-label="Pilih model AI manual"
-              value={manualModelId || plan.selectedModel.id}
-              onChange={(e) => onManualModelIdChange(e.target.value)}
-              className="w-full min-h-[36px] px-2.5 bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg text-xs"
-            >
-              {studio === 'photo' ? (
-                <>
-                  <option value="html5-canvas-compositor">HTML5 Canvas Foto Editor (Lokal Rp 0)</option>
-                  <option value="gemini-3.1-flash-lite-image">Gemini 3.1 Flash Lite Image (Berbayar)</option>
-                  <option value="gemini-nano-banana-2.1">Gemini Nano Banana 2.1 (Berbayar)</option>
-                </>
-              ) : studio === 'video' ? (
-                <>
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Gratis Harian)</option>
-                  <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Cadangan Gratis)</option>
-                  <option value="ffmpeg-local-x264">FFmpeg & FFprobe Lokal (Rp 0)</option>
-                  <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash Lite TTS (Suara)</option>
-                  <option value="gemini-omni-1.2-flash">Gemini Omni 1.2 Flash (UNAVAILABLE)</option>
-                </>
-              ) : (
-                <>
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Analisis Video Gratis)</option>
-                  <option value="gemini-3.5-transcribe">Gemini 3.5 Transcribe (Transkrip Audio)</option>
-                  <option value="ffmpeg-local-x264">FFmpeg Reframe & Potong Klip (Lokal Rp 0)</option>
-                </>
-              )}
-            </select>
-          </div>
+        {selectionMode === 'manual' && (
+          <select
+            aria-label="Pilih model AI manual"
+            value={manualModelId || plan.selectedModel.id}
+            onChange={(e) => onManualModelIdChange(e.target.value)}
+            className="w-full min-h-[38px] px-2.5 bg-[#14161B] text-[#F3F4F6] rounded-lg text-xs focus:outline-none"
+          >
+            {studioModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} · {m.estimatedCostLabel || (m.isPaidModel ? 'Berbayar' : 'Rp 0')} (
+                {m.integrationStatus === 'NEEDS_SETUP' ? 'NEEDS SETUP' : m.integrationStatus})
+              </option>
+            ))}
+          </select>
         )}
 
-        <p className="text-[11px] text-[#5C5C57] leading-relaxed">{plan.reason}</p>
+        <p className="text-[11px] text-[#9CA3AF] leading-relaxed">{plan.reason}</p>
       </div>
 
-      {/* Transparent Credit Summary Before Execution */}
-      <div className="p-2.5 rounded-lg bg-white border border-[#E5E5E0] space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-[#141413] inline-flex items-center gap-1.5">
-            <Coins className="w-3.5 h-3.5 text-[#D94826]" />
-            <span>Estimasi Kuota & Kredit</span>
+      {/* Compact Credit & Cost Guard Strip */}
+      <div className="pt-2 border-t border-[#252932] space-y-2">
+        <button
+          type="button"
+          onClick={() => setShowQuotaDetails((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 text-left min-h-[28px]"
+        >
+          <span className="font-medium text-[#D1D5DB] inline-flex items-center gap-1.5">
+            <Coins className="w-3.5 h-3.5 text-[#E55331]" />
+            <span>
+              {plan.estimatedUsage === 0
+                ? 'Gratis Lokal Rp 0'
+                : plan.selectedModel.costTier === 'free-daily'
+                ? `Gratis Harian · Sisa ${plan.remainingAfter} req`
+                : `${plan.selectedModel.estimatedCostLabel || 'Berbayar'} · Sisa ${plan.remainingAfter} req`}
+            </span>
           </span>
-          <span className="font-mono text-[11px] text-[#5C5C57]">
-            {costGuard.allowPaidModels ? 'Izin Berbayar Aktif' : 'Mode Gratis Rp 0'}
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#9CA3AF]">
+            <span>{costGuard.allowPaidModels ? 'Berbayar Aktif' : 'Rp 0'}</span>
+            {showQuotaDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </span>
-        </div>
+        </button>
 
-        <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11px] font-mono tabular-nums">
-          <div className="p-2 rounded bg-[#F7F7F5]">
-            <span className="block text-[#5C5C57]">Saldo Saat Ini</span>
-            <span className="font-semibold text-[#141413]">
-              {plan.estimatedUsage === 0 ? 'Rp 0 (Lokal)' : `${plan.remainingBefore} req`}
-            </span>
-          </div>
-          <div className="p-2 rounded bg-[#F7F7F5]">
-            <span className="block text-[#5C5C57]">Perkiraan</span>
-            <span className="font-semibold text-[#D94826]">
-              {plan.estimatedUsage === 0 ? '0 kuota' : `~${plan.estimatedUsage} req`}
-            </span>
-          </div>
-          <div className="p-2 rounded bg-[#F7F7F5]">
-            <span className="block text-[#5C5C57]">Sisa Setelah</span>
-            <span className="font-semibold text-[#141413]">
-              {plan.estimatedUsage === 0 ? 'Tak Terbatas' : `${plan.remainingAfter} req`}
-            </span>
-          </div>
-        </div>
+        {showQuotaDetails && (
+          <div className="space-y-2 pt-1">
+            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+              <div className="p-2 rounded-lg bg-[#14161B]">
+                <span className="block text-[#9CA3AF]">Saldo</span>
+                <span className="font-semibold text-[#F3F4F6]">
+                  {plan.estimatedUsage === 0 ? 'Rp 0' : `${plan.remainingBefore} req`}
+                </span>
+              </div>
+              <div className="p-2 rounded-lg bg-[#14161B]">
+                <span className="block text-[#9CA3AF]">Perkiraan</span>
+                <span className="font-semibold text-[#E55331]">
+                  {plan.estimatedUsage === 0 ? '0 kuota' : `~${plan.estimatedUsage} req`}
+                </span>
+              </div>
+              <div className="p-2 rounded-lg bg-[#14161B]">
+                <span className="block text-[#9CA3AF]">Setelah</span>
+                <span className="font-semibold text-[#F3F4F6]">
+                  {plan.estimatedUsage === 0 ? 'Tak Terbatas' : `${plan.remainingAfter} req`}
+                </span>
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5C5C57] pt-0.5">
-          <span>
-            Kredit Promo: {creditLedger.promoCreditsStatus === 'unverified' ? 'Belum terverifikasi (0)' : creditLedger.promoCreditsRemaining}
-          </span>
-          {onNavigateSettings && (
-            <button
-              type="button"
-              onClick={onNavigateSettings}
-              className="text-[#D94826] font-medium hover:underline"
-            >
-              Atur Model & Free Guard
-            </button>
-          )}
-        </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9CA3AF]">
+              <span>
+                Promo: {creditLedger.promoCreditsStatus === 'unverified' ? '0' : creditLedger.promoCreditsRemaining}
+              </span>
+              {onNavigateSettings && (
+                <button
+                  type="button"
+                  onClick={onNavigateSettings}
+                  className="text-[#E55331] font-medium hover:underline"
+                >
+                  Atur Free Guard
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Explicit Confirmation before Quota-Consuming Run */}
       {needsQuotaConfirm && (
-        <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white border border-[#D8D8D2] cursor-pointer">
+        <label className="flex items-start gap-2.5 pt-2 border-t border-[#252932] cursor-pointer min-h-[36px]">
           <input
             type="checkbox"
             checked={quotaConfirmed}
             onChange={(e) => onQuotaConfirmedChange(e.target.checked)}
-            className="mt-0.5 w-4 h-4 accent-[#D94826]"
+            className="mt-0.5 w-4 h-4 accent-[#E55331]"
           />
-          <span className="text-[11px] text-[#141413] leading-snug">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 inline mr-1" />
-            Saya setuju proses ini memakai estimasi <strong>{plan.estimatedUsage} request</strong> dari kuota{' '}
-            {plan.requiresPaidApproval ? 'berbayar yang telah diizinkan' : 'gratis harian Rp 0'}.
+          <span className="text-[11px] text-[#D1D5DB] leading-snug">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 inline mr-1" />
+            Gunakan estimasi <strong>{plan.estimatedUsage} request</strong> kuota{' '}
+            {plan.requiresPaidApproval ? 'berbayar' : 'gratis Rp 0'}.
           </span>
         </label>
       )}

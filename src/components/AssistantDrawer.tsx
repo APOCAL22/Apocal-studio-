@@ -20,7 +20,7 @@ export function AssistantDrawer({
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Halo! Saya Asisten Kreatif APOCAL STUDIO. Ceritakan saja foto, video, atau klip apa yang ingin Anda buat, nanti saya bantu arahkan ke studio yang tepat.',
+      text: 'Halo! Saya Asisten Kreatif APOCAL STUDIO. Ceritakan foto, video, atau klip apa yang ingin Anda buat, nanti saya bantu arahkan langsung ke studio yang tepat.',
       createdAt: new Date().toISOString(),
     },
   ]);
@@ -81,23 +81,23 @@ export function AssistantDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end items-end md:items-stretch bg-black/40 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex justify-end items-end md:items-stretch bg-black/70 backdrop-blur-xs">
       <div
         role="dialog"
         aria-label="Asisten AI APOCAL STUDIO"
-        className="w-full md:max-w-md bg-white rounded-t-3xl md:rounded-none md:rounded-l-2xl shadow-2xl flex flex-col max-h-[85vh] md:max-h-full"
+        className="w-full md:max-w-md bg-[#14161B] border-t md:border-t-0 md:border-l border-[#252932] rounded-t-3xl md:rounded-none md:rounded-l-2xl shadow-2xl flex flex-col max-h-[86vh] md:max-h-full text-[#F3F4F6]"
       >
-        <div className="w-10 h-1.5 bg-[#D8D8D2] rounded-full mx-auto mt-3 md:hidden" />
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E5E0]">
+        <div className="w-10 h-1.5 bg-[#323846] rounded-full mx-auto mt-3 md:hidden" />
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#252932]">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#D94826]" />
-            <h2 className="text-base font-semibold text-[#141413]">Asisten AI Pusat</h2>
+            <Sparkles className="w-4 h-4 text-[#E55331]" />
+            <h2 className="text-base font-semibold text-[#F3F4F6]">Asisten AI Pusat</h2>
           </div>
           <button
             type="button"
             aria-label="Tutup Asisten AI"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#5C5C57] hover:text-[#141413]"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#9CA3AF] hover:text-white hover:bg-[#1B1E26]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -109,8 +109,8 @@ export function AssistantDrawer({
               key={msg.id}
               className={`p-3.5 rounded-2xl text-xs leading-relaxed ${
                 msg.role === 'user'
-                  ? 'bg-[#141413] text-white ml-8'
-                  : 'bg-[#F7F7F5] text-[#141413] mr-6 border border-[#E5E5E0]'
+                  ? 'bg-[#E55331] text-white ml-8'
+                  : 'bg-[#1B1E26] text-[#E5E7EB] mr-6 border border-[#2A2F3A]'
               }`}
             >
               <p>{msg.text}</p>
@@ -121,29 +121,29 @@ export function AssistantDrawer({
                     onApplySuggestion(msg.suggestedTab!, msg.suggestedPrompt);
                     onClose();
                   }}
-                  className="mt-2.5 inline-flex items-center gap-1.5 px-3 min-h-[36px] bg-white border border-[#D8D8D2] text-[#141413] font-semibold rounded-lg hover:bg-[#ECECE7]"
+                  className="mt-2.5 inline-flex items-center gap-1.5 px-3 min-h-[38px] bg-[#14161B] border border-[#343B49] text-[#F3F4F6] font-semibold rounded-lg hover:bg-[#232732]"
                 >
                   <span>Terapkan ke Studio</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <ArrowRight className="w-3.5 h-3.5 text-[#E55331]" />
                 </button>
               )}
             </div>
           ))}
         </div>
 
-        <form onSubmit={handleSend} className="p-3.5 border-t border-[#E5E5E0] flex gap-2 pb-safe">
+        <form onSubmit={handleSend} className="p-3.5 border-t border-[#252932] flex gap-2 pb-safe bg-[#101216]">
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Tanya ide konten atau langkah berikutnya..."
-            className="flex-1 min-h-[44px] px-3.5 text-sm bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl focus:outline-none focus:border-[#D94826]"
+            className="flex-1 min-h-[44px] px-3.5 text-sm bg-[#1B1E26] text-[#F3F4F6] placeholder-[#6B7280] border border-[#2F3542] rounded-xl focus:outline-none focus:border-[#E55331]"
           />
           <button
             type="submit"
             disabled={sending}
             aria-label="Kirim pesan ke Asisten AI"
-            className="min-h-[44px] min-w-[44px] px-4 inline-flex items-center justify-center bg-[#D94826] text-white rounded-xl hover:bg-[#BF3B1C] disabled:opacity-50"
+            className="min-h-[44px] min-w-[44px] px-4 inline-flex items-center justify-center bg-[#E55331] text-white rounded-xl hover:bg-[#CF4526] disabled:opacity-50"
           >
             <Send className="w-4 h-4" />
           </button>

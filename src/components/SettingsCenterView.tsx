@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Coins, Cpu, Database, Lock, LogOut, Shield, Trash2 } from 'lucide-react';
+import { Lock, LogOut, Trash2 } from 'lucide-react';
 import type {
   CostGuardState,
   CreditLedgerState,
@@ -53,8 +53,8 @@ export function SettingsCenterView({
         onRefreshBootstrap();
         setNotice(
           nextAllow
-            ? 'Persetujuan model berbayar diaktifkan oleh pengguna.'
-            : 'Free Guard kembali dikunci ke mode Gratis Saja (Rp 0).'
+            ? 'Persetujuan model berbayar diaktifkan.'
+            : 'Free Guard terkunci ke mode Gratis (Rp 0).'
         );
       } else {
         const json = (await res.json()) as { error?: string };
@@ -76,7 +76,7 @@ export function SettingsCenterView({
       });
       if (res.ok) {
         onRefreshBootstrap();
-        setNotice('Batas kuota permintaan harian berhasil diperbarui.');
+        setNotice('Batas kuota harian diperbarui.');
       }
     } finally {
       setUpdating(false);
@@ -99,7 +99,7 @@ export function SettingsCenterView({
       }
       localStorage.removeItem('apocal_studio_autosave');
       setConfirmPurge(false);
-      setNotice('Semua unggahan sementara, foto galeri, hasil ekspor, dan riwayat lokal telah dibersihkan.');
+      setNotice('Data media, galeri, hasil ekspor, dan riwayat lokal dibersihkan.');
       onRefreshBootstrap();
     } finally {
       setUpdating(false);
@@ -116,70 +116,68 @@ export function SettingsCenterView({
   });
 
   const studioBadgeLabel = (target: StudioTarget) => {
-    if (target === 'photo') return 'Foto Studio';
-    if (target === 'video') return 'Video Studio';
-    if (target === 'clips') return 'Klip Video';
-    return 'Semua Studio';
+    if (target === 'photo') return 'Foto';
+    if (target === 'video') return 'Video';
+    if (target === 'clips') return 'Klip';
+    return 'Semua';
   };
 
   return (
     <div className="space-y-6">
-      {/* Row 1: Credit Manager & Free Guard + Security/Recovery */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-6 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E5E5E0]">
-            <div>
-              <h1 className="text-lg font-semibold text-[#141413] flex items-center gap-2">
-                <Coins className="w-5 h-5 text-[#D94826]" />
-                <span>Manajemen Kredit & Free-First Protection</span>
-              </h1>
-              <p className="text-xs text-[#5C5C57] mt-0.5">
-                Pemisahan transparan antara Kuota Gratis Harian, Kredit Promo, Kredit Internal APOCAL, dan Pemrosesan Lokal Rp 0.
-              </p>
-            </div>
-            <Shield className="w-5 h-5 text-[#D94826] shrink-0" />
+      <header className="space-y-1">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F3F4F6]">Pengaturan</h1>
+        <p className="text-sm text-[#9CA3AF]">
+          Free Guard Rp 0, kuota harian, keamanan, dan katalog model AI.
+        </p>
+      </header>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Credit Manager & Free Guard */}
+        <section className="lg:col-span-6 bg-[#14161B] rounded-2xl p-4 sm:p-5 space-y-5">
+          <div className="space-y-1 pb-3 border-b border-[#252932]">
+            <h2 className="text-sm font-semibold text-[#F3F4F6]">Kredit &amp; Free Guard</h2>
+            <p className="text-xs text-[#9CA3AF]">
+              Kuota gratis harian terpisah dari pemrosesan lokal Rp 0.
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-[#F7F7F5]">
-              <span className="text-[#5C5C57] block">Kuota Gratis Tersisa</span>
-              <span className="text-lg font-mono font-semibold text-[#141413] tabular-nums">
+            <div className="p-3.5 rounded-xl bg-[#1B1E26]">
+              <span className="text-[#9CA3AF] block">Kuota Gratis</span>
+              <span className="text-base font-mono font-semibold text-[#F3F4F6] tabular-nums mt-0.5 block">
                 {creditLedger.freeQuotaRemaining} / {creditLedger.freeQuotaLimit} req
               </span>
-              <span className="block text-[11px] text-[#5C5C57] mt-0.5">{creditLedger.resetScheduleLabel}</span>
+              <span className="block text-[11px] text-[#9CA3AF] mt-0.5">{creditLedger.resetScheduleLabel}</span>
             </div>
-            <div className="p-3 rounded-xl bg-[#F7F7F5]">
-              <span className="text-[#5C5C57] block">Kredit Promo</span>
-              <span className="text-sm font-semibold text-[#141413] mt-1 block">
+            <div className="p-3.5 rounded-xl bg-[#1B1E26]">
+              <span className="text-[#9CA3AF] block">Kredit Promo</span>
+              <span className="text-sm font-semibold text-[#F3F4F6] mt-0.5 block">
                 {creditLedger.promoCreditsStatus === 'unverified'
                   ? '0 (Belum Terverifikasi)'
                   : `${creditLedger.promoCreditsRemaining}`}
               </span>
-              <span className="block text-[11px] text-[#5C5C57] mt-0.5">
-                Tidak ada endpoint saldo promo resmi di SDK
-              </span>
+              <span className="block text-[11px] text-[#9CA3AF] mt-0.5">Tidak tersedia di SDK</span>
             </div>
-            <div className="p-3 rounded-xl bg-[#F7F7F5]">
-              <span className="text-[#5C5C57] block">Kredit Internal APOCAL</span>
-              <span className="text-sm font-mono font-semibold text-[#141413] mt-1 block tabular-nums">
+            <div className="p-3.5 rounded-xl bg-[#1B1E26]">
+              <span className="text-[#9CA3AF] block">Kredit Internal</span>
+              <span className="text-sm font-mono font-semibold text-[#F3F4F6] mt-0.5 block tabular-nums">
                 {creditLedger.apocalInternalCredits} unit
               </span>
             </div>
-            <div className="p-3 rounded-xl bg-[#F7F7F5]">
-              <span className="text-[#5C5C57] block">Biaya Pemrosesan Lokal</span>
-              <span className="text-sm font-mono font-semibold text-emerald-700 mt-1 block">
-                Rp {creditLedger.localProcessingCostRp} (FFmpeg/Canvas)
+            <div className="p-3.5 rounded-xl bg-[#1B1E26]">
+              <span className="text-[#9CA3AF] block">Pemrosesan Lokal</span>
+              <span className="text-sm font-mono font-semibold text-emerald-300 mt-0.5 block">
+                Rp {creditLedger.localProcessingCostRp}
               </span>
             </div>
           </div>
 
-          {/* Free Guard Toggle */}
-          <div className="p-3.5 rounded-xl bg-[#F7F7F5] space-y-3">
+          <div className="pt-4 border-t border-[#252932] space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-[#141413]">Izinkan Model Berbayar (Opsional)</p>
-                <p className="text-[11px] text-[#5C5C57] mt-0.5">
-                  Biarkan terkunci untuk menjaga pemakaian tetap Rp 0 menggunakan Gemini Free Tier, FFmpeg, dan Canvas.
+                <p className="text-xs font-semibold text-[#F3F4F6]">Izinkan Model Berbayar</p>
+                <p className="text-[11px] text-[#9CA3AF] mt-0.5">
+                  Biarkan terkunci agar tetap Rp 0 (Gemini Gratis, FFmpeg, Canvas).
                 </p>
               </div>
               <button
@@ -188,18 +186,18 @@ export function SettingsCenterView({
                 aria-checked={costGuard.allowPaidModels}
                 disabled={updating}
                 onClick={() => handleTogglePaid(!costGuard.allowPaidModels)}
-                className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 ${
+                className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold transition-colors shrink-0 whitespace-nowrap ${
                   costGuard.allowPaidModels
-                    ? 'bg-[#D94826] text-white border-[#D94826]'
-                    : 'bg-white text-[#141413] border-[#D8D8D2]'
+                    ? 'bg-[#E55331] text-white'
+                    : 'bg-[#1B1E26] text-[#F3F4F6] hover:bg-[#232732]'
                 }`}
               >
                 {costGuard.allowPaidModels ? 'Aktif' : 'Terkunci Rp 0'}
               </button>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 border-t border-[#E5E5E0] text-xs">
-              <label htmlFor="daily-limit-input" className="text-[#5C5C57] shrink-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label htmlFor="daily-limit-input" className="text-[#9CA3AF] shrink-0">
                 Batas Request/Hari:
               </label>
               <input
@@ -209,51 +207,47 @@ export function SettingsCenterView({
                 max={1000}
                 value={dailyLimitInput}
                 onChange={(e) => setDailyLimitInput(Number(e.target.value))}
-                className="w-24 min-h-[36px] px-2 bg-white border border-[#D8D8D2] rounded-lg font-mono tabular-nums"
+                className="w-24 min-h-[38px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg font-mono tabular-nums focus:outline-none"
               />
               <button
                 type="button"
                 disabled={updating}
                 onClick={handleUpdateDailyLimit}
-                className="min-h-[36px] px-3 bg-[#141413] text-white text-xs font-medium rounded-lg hover:bg-[#2C2C29]"
+                className="min-h-[38px] px-3.5 bg-[#F3F4F6] text-[#0C0D10] text-xs font-semibold rounded-lg hover:bg-white"
               >
                 Simpan Batas
               </button>
             </div>
           </div>
 
-          {notice && <p className="text-xs text-emerald-700 font-medium">{notice}</p>}
+          {notice && <p className="text-xs text-emerald-300 font-medium">{notice}</p>}
         </section>
 
         {/* Security, Recovery & Transaction Ledger */}
         <section className="lg:col-span-6 space-y-6">
-          <div className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
-            <h2 className="text-base font-semibold text-[#141413] flex items-center gap-2 pb-2 border-b border-[#E5E5E0]">
-              <Lock className="w-4 h-4 text-[#D94826]" />
-              <span>Keamanan API & Pemulihan Database</span>
+          <div className="bg-[#14161B] rounded-2xl p-4 sm:p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-[#F3F4F6] flex items-center gap-2 pb-3 border-b border-[#252932]">
+              <Lock className="w-4 h-4 text-[#E55331]" />
+              <span>Keamanan &amp; Penyimpanan</span>
             </h2>
-            <p className="text-xs text-[#5C5C57]">
-              Seluruh endpoint dilindungi autentikasi ({envPasscodeConfigured ? 'APOCAL_ADMIN_PASSCODE' : 'hash scrypt server'}), CSRF/Origin check, rate limit, dan validasi biner FFprobe/Magic-Byte.
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              Endpoint dilindungi autentikasi ({envPasscodeConfigured ? 'APOCAL_ADMIN_PASSCODE' : 'hash scrypt'}), validasi Origin/CSRF, dan verifikasi berkas media.
             </p>
-            <div className="p-3 rounded-xl bg-[#F7F7F5] text-xs space-y-1">
-              <p className="font-semibold text-[#141413] flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-[#D94826]" />
-                <span>Status Pemulihan Penyimpanan</span>
+            <div className="text-xs text-[#9CA3AF] space-y-1">
+              <p>
+                Database dimuat: {recovery?.lastLoadedAt ? new Date(recovery.lastLoadedAt).toLocaleString('id-ID') : '-'}
               </p>
-              <p className="text-[#5C5C57]">
-                Dimuat terakhir: {recovery?.lastLoadedAt ? new Date(recovery.lastLoadedAt).toLocaleString('id-ID') : '-'}
-              </p>
-              <p className="text-[#5C5C57]">
-                Dipulihkan dari backup: {recovery?.recoveredFromBackup ? 'Ya' : 'Tidak (Normal)'}
+              <p>
+                Pemulihan backup: {recovery?.recoveredFromBackup ? 'Ya' : 'Tidak (Normal)'}
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 pt-1">
               {onLogout && (
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] bg-white border border-[#D8D8D2] text-[#141413] text-xs font-semibold rounded-xl hover:bg-[#ECECE7]"
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] bg-[#1B1E26] text-[#F3F4F6] text-xs font-semibold rounded-xl hover:bg-[#232732]"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Kunci Sesi Studio</span>
@@ -263,29 +257,29 @@ export function SettingsCenterView({
                 <button
                   type="button"
                   onClick={() => setConfirmPurge(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl hover:bg-rose-100"
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] text-xs font-medium text-rose-300 bg-rose-500/12 rounded-xl hover:bg-rose-500/20"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Hapus Data Lokal</span>
                 </button>
               ) : (
-                <div className="w-full p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2 text-xs">
-                  <p className="font-semibold text-rose-900">
-                    Konfirmasi: hapus semua media, foto galeri, hasil video & riwayat proyek?
+                <div className="w-full p-3 rounded-xl bg-rose-500/12 space-y-2 text-xs">
+                  <p className="font-semibold text-rose-200">
+                    Konfirmasi: hapus semua media, foto galeri, hasil video &amp; riwayat proyek?
                   </p>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       disabled={updating}
                       onClick={handlePurge}
-                      className="flex-1 min-h-[38px] bg-rose-700 text-white font-semibold rounded-lg"
+                      className="flex-1 min-h-[40px] bg-rose-600 text-white font-semibold rounded-lg hover:bg-rose-700"
                     >
                       Ya, Bersihkan
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmPurge(false)}
-                      className="flex-1 min-h-[38px] bg-white border border-rose-200 text-rose-900 font-medium rounded-lg"
+                      className="flex-1 min-h-[40px] bg-[#1B1E26] text-[#F3F4F6] font-medium rounded-lg"
                     >
                       Batal
                     </button>
@@ -295,25 +289,24 @@ export function SettingsCenterView({
             </div>
           </div>
 
-          {/* Atomic Credit Ledger History */}
-          <div className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-3">
-            <h2 className="text-base font-semibold text-[#141413]">Catatan Transaksi Kuota (Reserve / Settle / Refund)</h2>
+          <div className="bg-[#14161B] rounded-2xl p-4 sm:p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[#F3F4F6]">Riwayat Kuota</h2>
             {creditLedger.transactions.length === 0 ? (
-              <p className="text-xs text-[#5C5C57]">
-                Belum ada permintaan API Gemini pada sesi database ini.
+              <p className="text-xs text-[#9CA3AF]">
+                Belum ada permintaan API AI pada sesi ini.
               </p>
             ) : (
-              <div className="divide-y divide-[#ECECE7] max-h-56 overflow-y-auto text-xs">
+              <div className="divide-y divide-[#252932] max-h-56 overflow-y-auto text-xs">
                 {creditLedger.transactions.slice(0, 15).map((tx) => (
                   <div key={tx.id} className="py-2 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-semibold text-[#141413] truncate">{tx.operation}</p>
-                      <p className="text-[11px] text-[#5C5C57] font-mono truncate">
+                      <p className="font-semibold text-[#F3F4F6] truncate">{tx.operation}</p>
+                      <p className="text-[11px] text-[#9CA3AF] font-mono truncate">
                         {tx.model} · {tx.status.toUpperCase()}
                         {tx.tokenCount ? ` · ${tx.tokenCount} tok` : ''}
                       </p>
                     </div>
-                    <span className="font-mono text-[11px] font-semibold text-[#141413] shrink-0">
+                    <span className="font-mono text-[11px] font-semibold text-[#F3F4F6] shrink-0 tabular-nums">
                       {tx.actualAmount} req
                     </span>
                   </div>
@@ -324,47 +317,22 @@ export function SettingsCenterView({
         </section>
       </div>
 
-      {/* Row 2: Full AI Provider & Capabilities Center */}
-      <section className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E5E0]">
+      {/* AI Provider & Capabilities Center */}
+      <section className="bg-[#14161B] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#252932]">
           <div>
-            <h2 className="text-lg font-semibold text-[#141413] flex items-center gap-2">
-              <Cpu className="w-5 h-5 text-[#D94826]" />
-              <span>AI Provider Center & Kapabilitas Mesin ({filteredModels.length})</span>
+            <h2 className="text-sm font-semibold text-[#F3F4F6]">
+              Katalog Model AI ({filteredModels.length})
             </h2>
-            <p className="text-xs text-[#5C5C57] mt-0.5">
-              Daftar jujur setiap model AI dan mesin pemrosesan lokal beserta status integrasi, batas kuota, rate limit, dan alasan jika tidak tersedia.
+            <p className="text-xs text-[#9CA3AF] mt-0.5">
+              Status integrasi, kuota, rate limit, dan ketersediaan setiap mesin AI.
             </p>
           </div>
-        </div>
-
-        {/* Studio & Status Filters */}
-        <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between bg-[#F7F7F5] p-3 rounded-xl text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {([
-              { id: 'all', label: 'Semua Studio' },
-              { id: 'photo', label: 'Foto Studio' },
-              { id: 'video', label: 'Video Studio' },
-              { id: 'clips', label: 'Klip Video' },
-            ] as const).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStudioFilter(s.id)}
-                className={`px-3 min-h-[34px] rounded-lg font-medium whitespace-nowrap ${
-                  studioFilter === s.id ? 'bg-[#141413] text-white' : 'bg-white text-[#5C5C57] border border-[#E5E5E0]'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-
           <select
             aria-label="Filter status model"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'all' | ModelIntegrationStatus)}
-            className="min-h-[36px] px-3 bg-white border border-[#D8D8D2] rounded-lg text-xs"
+            className="min-h-[38px] px-3 bg-[#1B1E26] text-[#F3F4F6] rounded-xl text-xs focus:outline-none"
           >
             <option value="all">Semua Status</option>
             <option value="ACTIVE">ACTIVE</option>
@@ -376,56 +344,66 @@ export function SettingsCenterView({
           </select>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {([
+            { id: 'all', label: 'Semua Studio' },
+            { id: 'photo', label: 'Foto Studio' },
+            { id: 'video', label: 'Video Studio' },
+            { id: 'clips', label: 'Klip Video' },
+          ] as const).map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setStudioFilter(s.id)}
+              className={`px-3 min-h-[36px] rounded-xl font-medium whitespace-nowrap transition-colors ${
+                studioFilter === s.id
+                  ? 'bg-[#E55331] text-white'
+                  : 'bg-[#1B1E26] text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {filteredModels.map((model) => (
             <article
               key={model.id}
-              className="p-4 rounded-xl border border-[#E5E5E0] bg-white space-y-2.5 text-xs"
+              className="p-4 rounded-xl bg-[#1B1E26] space-y-2.5 text-xs"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold text-[#141413]">{model.name}</h3>
-                  <p className="text-[11px] font-mono text-[#5C5C57]">
+                  <h3 className="text-sm font-semibold text-[#F3F4F6]">{model.name}</h3>
+                  <p className="text-[11px] font-mono text-[#9CA3AF]">
                     {model.provider} · {model.version}
                   </p>
                 </div>
                 <ModelStatusBadge status={model.integrationStatus} />
               </div>
 
-              <div className="flex flex-wrap gap-1.5 text-[11px] font-mono text-[#5C5C57]">
-                <span>Studio: {model.studioTargets.map(studioBadgeLabel).join(', ')}</span>
-                <span aria-hidden="true">·</span>
-                <span>API: {model.apiStatus}</span>
-                <span aria-hidden="true">·</span>
-                <span>Kuota: {model.quotaStatus}</span>
-              </div>
+              <p className="text-[11px] font-mono text-[#9CA3AF]">
+                {model.studioTargets.map(studioBadgeLabel).join(', ')} · API: {model.apiStatus} · {model.quotaStatus}
+              </p>
 
-              <div className="p-2.5 rounded-lg bg-[#F7F7F5] space-y-1 text-[11px]">
+              <div className="space-y-1 text-[11px] text-[#D1D5DB] pt-1 border-t border-[#252932]">
                 <p>
-                  <strong className="text-[#141413]">Kemampuan: </strong>
+                  <span className="text-[#9CA3AF]">Kemampuan: </span>
                   {model.capabilities.join(' · ')}
                 </p>
                 <p>
-                  <strong className="text-[#141413]">Input / Output: </strong>
-                  {model.inputTypes.join(', ')} → {model.outputTypes.join(', ')}
-                </p>
-                <p>
-                  <strong className="text-[#141413]">Batas: </strong>
+                  <span className="text-[#9CA3AF]">Batas: </span>
                   {model.durationLimitLabel} · {model.resolutionLimitLabel} · {model.fileLimitLabel}
                 </p>
                 <p>
-                  <strong className="text-[#141413]">Gratis & Rate Limit: </strong>
+                  <span className="text-[#9CA3AF]">Kuota &amp; Rate: </span>
                   {model.freeUsageInfo} ({model.rateLimitInfo})
-                </p>
-                <p>
-                  <strong className="text-[#141413]">Promo & Lisensi: </strong>
-                  {model.promoCreditInfo} · {model.licenseTerms}
+                  {model.estimatedCostLabel ? ` · Estimasi: ${model.estimatedCostLabel}` : ''}
                 </p>
               </div>
 
               {model.unavailableReason && (
-                <p className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 p-2 rounded-lg">
-                  <strong>Catatan Status: </strong>
+                <p className="text-[11px] text-rose-300 bg-rose-500/10 p-2 rounded-lg">
                   {model.unavailableReason}
                 </p>
               )}

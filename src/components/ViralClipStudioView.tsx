@@ -5,11 +5,10 @@ import {
   CheckCircle2,
   Download,
   Edit3,
-  Film,
   Image as ImageIcon,
   Play,
   Scissors,
-  Sparkles,
+  SlidersHorizontal,
   Upload,
   Video,
 } from 'lucide-react';
@@ -17,6 +16,7 @@ import type {
   AspectRatioOption,
   ClipCandidate,
   CostGuardState,
+  CreativeProject,
   CreditLedgerState,
   DownloadAsset,
   MomentCategory,
@@ -30,12 +30,13 @@ import { clampClipWindow, cuesToSrt } from '../shared/studioLogic.ts';
 import { apiFetch } from '../lib/apiFetch.ts';
 import { CanvasImageStudio } from './CanvasImageStudio.tsx';
 import { ModelSelectorPanel } from './ModelSelectorPanel.tsx';
-import { ModelStatusBadge, MomentLabel, StatusTag, formatDuration } from './StatusTag.tsx';
+import { formatDuration } from './StatusTag.tsx';
 
 interface ViralClipStudioViewProps {
   costGuard: CostGuardState;
   creditLedger: CreditLedgerState;
   references: ReferenceItem[];
+  existingVideoProjects?: CreativeProject[];
   videoInfo: UploadedVideoInfo | null;
   onVideoInfoChange: (info: UploadedVideoInfo | null) => void;
   analysis: ViralAnalysis | null;
@@ -51,6 +52,7 @@ export function ViralClipStudioView({
   costGuard,
   creditLedger,
   references,
+  existingVideoProjects = [],
   videoInfo,
   onVideoInfoChange,
   analysis,
@@ -71,6 +73,8 @@ export function ViralClipStudioView({
   const [burnSubtitles, setBurnSubtitles] = useState<boolean>(true);
   const [categoryFilter, setCategoryFilter] = useState<'all' | MomentCategory>('all');
   const [editingCandidateId, setEditingCandidateId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showSrtPanel, setShowSrtPanel] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
@@ -78,12 +82,21 @@ export function ViralClipStudioView({
   const [manualModelId, setManualModelId] = useState<string>('gemini-4-hydrogen');
   const [quotaConfirmed, setQuotaConfirmed] = useState<boolean>(true);
 
+  const handleManualModelChange = (nextModelId: string) => {
+    setManualModelId(nextModelId);
+    if (nextModelId === 'deepgram-nova-3') {
+      setQuotaConfirmed(false);
+    }
+  };
+
   const [manualStart, setManualStart] = useState<number>(0);
   const [manualEnd, setManualEnd] = useState<number>(8);
   const [manualTitle, setManualTitle] = useState<string>('Klip Pilihan Saya');
 
   const [thumbFrameUrl, setThumbFrameUrl] = useState<string>('');
   const [thumbHeadline, setThumbHeadline] = useState<string>('');
+
+  const availableProjectsWithVideo = existingVideoProjects.filter((p) => Boolean(p.videoInfo));
 
   const handleUploadVideo = async (file: File | undefined) => {
     if (!file) return;
@@ -102,7 +115,7 @@ export function ViralClipStudioView({
       onAnalysisChange(null);
       setManualStart(0);
       setManualEnd(Math.min(10, Math.max(2, Math.round(json.videoInfo.durationSec))));
-      setInfoMsg('Video berhasil diunggah dan divalidasi dengan FFprobe.');
+      setInfoMsg('Video siap diproses.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunggah video.');
     } finally {
@@ -118,13 +131,13 @@ export function ViralClipStudioView({
       const res = await apiFetch('/api/viral/demo-sample', { method: 'POST' });
       const json = (await res.json()) as { videoInfo?: UploadedVideoInfo; error?: string };
       if (!res.ok || !json.videoInfo) {
-        throw new Error(json.error || 'Gagal membuat video contoh.');
+        throw new Error(json.error || 'Gagal memuat video contoh.');
       }
       onVideoInfoChange(json.videoInfo);
       onAnalysisChange(null);
       setManualStart(0);
       setManualEnd(Math.min(8, Math.round(json.videoInfo.durationSec)));
-      setInfoMsg('Video contoh MP4 (DEMO) berhasil dimuat.');
+      setInfoMsg('Video contoh DEMO dimuat.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat video contoh.');
     } finally {
@@ -132,30 +145,50 @@ export function ViralClipStudioView({
     }
   };
 
+  const handlePickExistingProject = (projId: string) => {
+    const found = availableProjectsWithVideo.find((p) => p.id === projId);
+    if (!found || !found.videoInfo) return;
+    onVideoInfoChange(found.videoInfo);
+    onAnalysisChange(found.viralAnalysis || null);
+    setManualStart(0);
+    setManualEnd(Math.min(10, Math.max(2, Math.round(found.videoInfo.durationSec))));
+    setErrorMsg('');
+    setInfoMsg(`"${found.videoInfo.originalName}" dimuat.`);
+  };
+
   const handleAnalyzeVideo = async () => {
     if (!videoInfo) {
-      setErrorMsg('Unggah video atau muat video contoh terlebih dahulu.');
+      setErrorMsg('Pilih video atau muat contoh DEMO terlebih dahulu.');
       return;
     }
     if (!quotaConfirmed) {
-      setErrorMsg('Centang konfirmasi estimasi kuota AI sebelum menganalisis video.');
+      setShowSettings(true);
+      setErrorMsg('Centang persetujuan kuota AI di Pengaturan terlebih dahulu.');
       return;
     }
     setErrorMsg('');
     setInfoMsg('');
     setAnalyzing(true);
+    const sttModelId =
+      selectionMode === 'manual' &&
+      (manualModelId === 'groq-whisper-v3-turbo' ||
+        manualModelId === 'deepgram-nova-3' ||
+        manualModelId === 'gemini-3.5-transcribe')
+        ? manualModelId
+        : undefined;
+
     try {
       const res = await apiFetch('/api/viral/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ videoInfo }),
+        body: JSON.stringify({ videoInfo, sttModelId }),
       });
       const json = (await res.json()) as { analysis?: ViralAnalysis; error?: string };
       if (!res.ok || !json.analysis) {
         throw new Error(json.error || 'Gagal menganalisis video.');
       }
       onAnalysisChange(json.analysis);
-      setInfoMsg(`${json.analysis.candidates.length} kandidat momen ditemukan dan siap dipotong.`);
+      setInfoMsg(`${json.analysis.candidates.length} momen ditemukan.`);
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Analisis video gagal.');
@@ -173,9 +206,7 @@ export function ViralClipStudioView({
       end: cand.moment.endSec,
     });
     vid.currentTime = cand.moment.startSec;
-    vid.play().catch(() => {
-      // Autoplay fallback handled by native controls
-    });
+    vid.play().catch(() => {});
     vid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
@@ -243,7 +274,7 @@ export function ViralClipStudioView({
     }
 
     if (targets.length === 0) {
-      setErrorMsg('Pilih minimal 1 kandidat klip untuk diekspor.');
+      setErrorMsg('Pilih minimal 1 momen klip untuk diekspor.');
       return;
     }
 
@@ -281,7 +312,7 @@ export function ViralClipStudioView({
         onAnalysisChange({
           id: `ana_manual_${Date.now()}`,
           videoId: videoInfo.id,
-          transcript: 'Klip dipotong secara manual.',
+          transcript: 'Klip dipotong manual.',
           cues,
           moments: [exported.moment],
           candidates: [exported],
@@ -295,7 +326,7 @@ export function ViralClipStudioView({
         });
       }
 
-      setInfoMsg(`${json.exportedCandidates.length} klip selesai diekspor & siap diunduh.`);
+      setInfoMsg(`${json.exportedCandidates.length} klip selesai diekspor.`);
       onRefreshBootstrap();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ekspor klip gagal.');
@@ -364,47 +395,62 @@ export function ViralClipStudioView({
 
   return (
     <div className="space-y-6">
+      {/* Studio Heading */}
+      <div>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F3F4F6]">
+          Klip Video
+        </h1>
+        <p className="text-sm text-[#9CA3AF] mt-1">Pilih video dan potong momen terbaik.</p>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Upload -> Audio Check -> Smart AI Selection -> Analyze / Manual Cut */}
-        <section className="lg:col-span-5 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h1 className="text-lg font-semibold text-[#141413]">Klip Video</h1>
-              <p className="text-xs text-[#5C5C57] mt-0.5">
-                Studio terpisah untuk memotong video panjang menjadi klip pendek 9:16 lengkap dengan transkrip, subtitle .SRT, dan thumbnail.
-              </p>
-            </div>
-            <ModelStatusBadge status={costGuard.geminiKeyConfigured ? 'ACTIVE' : 'NEEDS_SETUP'} />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <label className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 bg-[#141413] text-white text-xs font-semibold rounded-xl cursor-pointer hover:bg-[#2C2C29] transition-colors">
-              <Upload className="w-4 h-4" />
-              <span>{uploading ? 'Mengunggah...' : 'Unggah Video'}</span>
-              <input
-                type="file"
-                accept="video/mp4,video/webm,video/quicktime,video/x-matroska"
-                className="hidden"
-                onChange={(e) => handleUploadVideo(e.target.files?.[0])}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={handleLoadDemoSample}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 bg-[#F7F7F5] border border-[#D8D8D2] text-[#141413] text-xs font-semibold rounded-xl hover:bg-[#ECECE7] transition-colors disabled:opacity-50"
-            >
-              <Video className="w-4 h-4" />
-              <span>Muat Video Contoh (DEMO)</span>
-            </button>
-          </div>
-
-          {videoInfo && (
-            <div className="space-y-3 pt-2 border-t border-[#ECECE7]">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#141413] truncate">{videoInfo.originalName}</span>
-                {videoInfo.isDemoSample && <StatusTag status="DEMO" />}
+        {/* Left: Minimal Source Preview + Settings + Primary Action */}
+        <section className="lg:col-span-5 bg-[#14161B] rounded-2xl p-4 sm:p-5 space-y-4">
+          {!videoInfo ? (
+            <div className="bg-[#1F232B] rounded-xl p-5 min-h-[210px] flex flex-col items-center justify-center text-center space-y-3">
+              <Video className="w-8 h-8 text-[#9CA3AF]" />
+              <p className="text-sm text-[#9CA3AF]">Pilih atau masukkan video</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <label className="min-h-[42px] inline-flex items-center gap-2 px-4 bg-[#E55331] hover:bg-[#CF4526] text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploading ? 'Mengunggah...' : 'Unggah Video'}</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,video/x-matroska"
+                    className="hidden"
+                    onChange={(e) => handleUploadVideo(e.target.files?.[0])}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={handleLoadDemoSample}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 bg-[#14161B] hover:bg-[#1B1E26] text-[#F3F4F6] text-xs font-medium rounded-xl transition-colors disabled:opacity-50"
+                >
+                  <span>Contoh DEMO</span>
+                </button>
               </div>
+
+              {availableProjectsWithVideo.length > 0 && (
+                <select
+                  aria-label="Pilih dari proyek video"
+                  defaultValue=""
+                  onChange={(e) => handlePickExistingProject(e.target.value)}
+                  className="w-full max-w-xs min-h-[40px] px-3 bg-[#14161B] text-[#D1D5DB] rounded-xl text-xs focus:outline-none"
+                >
+                  <option value="" disabled>
+                    Atau pilih dari Proyek Saya...
+                  </option>
+                  {availableProjectsWithVideo.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.videoInfo?.originalName || p.title} ({formatDuration(p.videoInfo?.durationSec || 0)})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
               <video
                 ref={sourceVideoRef}
                 controls
@@ -415,154 +461,226 @@ export function ViralClipStudioView({
                     setPreviewWindow(null);
                   }
                 }}
-                className="w-full max-h-[240px] rounded-xl bg-black"
+                className="w-full max-h-[220px] rounded-xl bg-black"
               />
-              {previewWindow && (
-                <p className="text-[11px] font-mono text-[#D94826]">
-                  Memutar segmen preview {formatDuration(previewWindow.start)}–{formatDuration(previewWindow.end)}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C5C57] font-mono tabular-nums">
-                <span>{formatDuration(videoInfo.durationSec)}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {videoInfo.width}×{videoInfo.height}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9CA3AF]">
+                <span className="truncate font-medium text-[#F3F4F6] max-w-[200px]">
+                  {videoInfo.originalName}
+                  {videoInfo.isDemoSample ? ' (DEMO)' : ''}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>{videoInfo.fps} fps</span>
+                <span className="font-mono tabular-nums">
+                  {formatDuration(videoInfo.durationSec)} · {videoInfo.width}×{videoInfo.height}
+                </span>
               </div>
-              {videoInfo.audioRecommendation && (
-                <p className="text-xs text-[#5C5C57] bg-[#F7F7F5] p-2.5 rounded-xl">
-                  <strong className="text-[#141413]">Audio Intelligence: </strong>
-                  {videoInfo.audioRecommendation}
+              {previewWindow && (
+                <p className="text-[11px] font-mono text-[#E55331]">
+                  Preview {formatDuration(previewWindow.start)}–{formatDuration(previewWindow.end)}
                 </p>
               )}
-
-              <ModelSelectorPanel
-                studio="clips"
-                task="video-understanding"
-                prompt={videoInfo.originalName}
-                costGuard={costGuard}
-                creditLedger={creditLedger}
-                selectionMode={selectionMode}
-                onSelectionModeChange={setSelectionMode}
-                manualModelId={manualModelId}
-                onManualModelIdChange={setManualModelId}
-                quotaConfirmed={quotaConfirmed}
-                onQuotaConfirmedChange={setQuotaConfirmed}
-                onNavigateSettings={() => onNavigateTab('settings')}
-              />
-
-              <button
-                type="button"
-                disabled={analyzing}
-                onClick={handleAnalyzeVideo}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 bg-[#D94826] hover:bg-[#BF3B1C] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-60"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{analyzing ? 'Menganalisis Video & Audio...' : 'Analisis Momen & Transkrip AI'}</span>
-              </button>
-
-              {/* Manual Quick Clip */}
-              <div className="pt-3 border-t border-[#ECECE7] space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#141413]">Potong Cepat Manual (FFmpeg Lokal Rp 0)</span>
-                  <ModelStatusBadge status="ACTIVE" />
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <label>
-                    <span className="block text-[#5C5C57] mb-1">Mulai (detik)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={Math.max(0, videoInfo.durationSec - 1)}
-                      value={manualStart}
-                      onChange={(e) => setManualStart(Number(e.target.value))}
-                      className="w-full min-h-[40px] px-2.5 bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg font-mono tabular-nums"
-                    />
-                  </label>
-                  <label>
-                    <span className="block text-[#5C5C57] mb-1">Selesai (detik)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={videoInfo.durationSec}
-                      value={manualEnd}
-                      onChange={(e) => setManualEnd(Number(e.target.value))}
-                      className="w-full min-h-[40px] px-2.5 bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg font-mono tabular-nums"
-                    />
-                  </label>
-                </div>
-                <input
-                  type="text"
-                  value={manualTitle}
-                  onChange={(e) => setManualTitle(e.target.value)}
-                  placeholder="Judul overlay klip..."
-                  className="w-full min-h-[40px] px-3 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-lg"
-                />
+              {videoInfo.audioRecommendation && (
+                <p className="text-xs text-[#9CA3AF]">{videoInfo.audioRecommendation}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
+                <label className="text-[#E55331] font-medium cursor-pointer hover:underline">
+                  <span>{uploading ? 'Mengunggah...' : 'Ganti Video'}</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/quicktime,video/x-matroska"
+                    className="hidden"
+                    onChange={(e) => handleUploadVideo(e.target.files?.[0])}
+                  />
+                </label>
                 <button
                   type="button"
-                  disabled={exporting}
-                  onClick={() => handleBatchExport(true)}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 bg-white border border-[#141413] text-[#141413] text-xs font-semibold rounded-xl hover:bg-[#F2F2EE] disabled:opacity-50"
+                  disabled={uploading}
+                  onClick={handleLoadDemoSample}
+                  className="text-[#9CA3AF] hover:text-white"
                 >
-                  <Scissors className="w-4 h-4" />
-                  <span>{exporting ? 'Memproses...' : `Potong & Reframe (${aspectRatio})`}</span>
+                  Muat DEMO
                 </button>
               </div>
             </div>
           )}
 
-          {/* Honest Reframe Capabilities Notice */}
-          <div className="p-3 rounded-xl bg-[#F7F7F5] text-[11px] text-[#5C5C57] space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[#141413]">Smart Reframe 9:16 (FFmpeg Tengah + Blur):</span>
-              <ModelStatusBadge status="ACTIVE" />
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span>Pelacakan wajah pembicara dinamis otomatis:</span>
-              <ModelStatusBadge status="UNAVAILABLE" />
-            </div>
+          {/* Collapsible Pengaturan & Potong Manual */}
+          <div className="border-t border-[#252932] pt-2">
+            <button
+              type="button"
+              aria-expanded={showSettings}
+              onClick={() => setShowSettings(!showSettings)}
+              className="w-full min-h-[44px] flex items-center justify-between text-sm font-medium text-[#D1D5DB] hover:text-white transition-colors"
+            >
+              <span>Pengaturan &amp; Potong Manual</span>
+              <SlidersHorizontal className="w-4 h-4 text-[#9CA3AF]" />
+            </button>
+
+            {showSettings && (
+              <div className="pt-3 mt-1 border-t border-[#252932] space-y-4 text-xs">
+                {/* Ratio & Subtitle */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <select
+                    aria-label="Rasio reframe klip"
+                    value={aspectRatio}
+                    onChange={(e) => setAspectRatio(e.target.value as AspectRatioOption)}
+                    className="flex-1 min-h-[40px] px-3 bg-[#1B1E26] text-[#F3F4F6] rounded-xl font-mono"
+                  >
+                    <option value="9:16">9:16 Vertikal</option>
+                    <option value="16:9">16:9 Horizontal</option>
+                    <option value="1:1">1:1 Persegi</option>
+                  </select>
+                  <label className="inline-flex items-center gap-2 text-[#D1D5DB] cursor-pointer min-h-[40px]">
+                    <input
+                      type="checkbox"
+                      checked={burnSubtitles}
+                      onChange={(e) => setBurnSubtitles(e.target.checked)}
+                      className="w-4 h-4 accent-[#E55331]"
+                    />
+                    <span>Bakar Subtitle</span>
+                  </label>
+                </div>
+
+                {/* Manual Quick Cut (Rp 0) */}
+                {videoInfo && (
+                  <div className="space-y-2.5 pt-2 border-t border-[#252932]">
+                    <p className="font-medium text-[#F3F4F6]">Potong Manual Cepat (FFmpeg Rp 0)</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label>
+                        <span className="block text-[#9CA3AF] mb-1">Mulai (dtk)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={Math.max(0, videoInfo.durationSec - 1)}
+                          value={manualStart}
+                          onChange={(e) => setManualStart(Number(e.target.value))}
+                          className="w-full min-h-[40px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg font-mono tabular-nums"
+                        />
+                      </label>
+                      <label>
+                        <span className="block text-[#9CA3AF] mb-1">Selesai (dtk)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={videoInfo.durationSec}
+                          value={manualEnd}
+                          onChange={(e) => setManualEnd(Number(e.target.value))}
+                          className="w-full min-h-[40px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg font-mono tabular-nums"
+                        />
+                      </label>
+                    </div>
+                    <input
+                      type="text"
+                      value={manualTitle}
+                      onChange={(e) => setManualTitle(e.target.value)}
+                      placeholder="Judul overlay klip..."
+                      className="w-full min-h-[40px] px-3 bg-[#1B1E26] text-[#F3F4F6] placeholder-[#6B7280] rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={exporting}
+                      onClick={() => handleBatchExport(true)}
+                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 bg-[#F3F4F6] text-[#0C0D10] text-xs font-semibold rounded-xl hover:bg-white disabled:opacity-50"
+                    >
+                      <Scissors className="w-4 h-4" />
+                      <span>{exporting ? 'Memproses...' : `Potong Manual (${aspectRatio})`}</span>
+                    </button>
+                  </div>
+                )}
+
+                <ModelSelectorPanel
+                  studio="clips"
+                  task={
+                    selectionMode === 'manual' &&
+                    (manualModelId === 'groq-whisper-v3-turbo' ||
+                      manualModelId === 'deepgram-nova-3' ||
+                      manualModelId === 'gemini-3.5-transcribe')
+                      ? 'audio-transcription'
+                      : 'video-understanding'
+                  }
+                  prompt={videoInfo?.originalName || 'klip'}
+                  costGuard={costGuard}
+                  creditLedger={creditLedger}
+                  selectionMode={selectionMode}
+                  onSelectionModeChange={setSelectionMode}
+                  manualModelId={manualModelId}
+                  onManualModelIdChange={handleManualModelChange}
+                  quotaConfirmed={quotaConfirmed}
+                  onQuotaConfirmedChange={setQuotaConfirmed}
+                  onNavigateSettings={() => onNavigateTab('settings')}
+                />
+              </div>
+            )}
           </div>
 
+          {/* Primary Single CTA */}
+          {!analysis ? (
+            <button
+              type="button"
+              disabled={analyzing || !videoInfo}
+              onClick={handleAnalyzeVideo}
+              className="w-full min-h-[50px] inline-flex items-center justify-center gap-2 px-5 bg-[#E55331] hover:bg-[#CF4526] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-50"
+            >
+              <span>{analyzing ? 'Menganalisis Video...' : 'Analisis Momen'}</span>
+            </button>
+          ) : (
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={exporting || selectedCount === 0}
+                onClick={() => handleBatchExport(false)}
+                className="w-full min-h-[50px] inline-flex items-center justify-center gap-2 px-5 bg-[#E55331] hover:bg-[#CF4526] text-white text-sm font-semibold rounded-xl transition-colors disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" />
+                <span>{exporting ? 'Mengekspor...' : `Ekspor (${selectedCount} Klip)`}</span>
+              </button>
+              <button
+                type="button"
+                disabled={analyzing}
+                onClick={handleAnalyzeVideo}
+                className="w-full min-h-[40px] text-xs font-medium text-[#9CA3AF] hover:text-white"
+              >
+                {analyzing ? 'Menganalisis ulang...' : 'Analisis Ulang Video'}
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+            <div className="p-3 rounded-xl bg-rose-500/10 text-xs text-rose-300 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
           {infoMsg && (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
+            <div className="p-3 rounded-xl bg-emerald-500/10 text-xs text-emerald-300 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
             </div>
           )}
         </section>
 
-        {/* Right: Kandidat Momen, Edit Klip, Preview Segmen, Single & Batch Export, SRT */}
-        <section className="lg:col-span-7 bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5 space-y-4">
+        {/* Right / Bottom: Pemilihan Momen & Hasil Terakhir */}
+        <section className="lg:col-span-7 space-y-3">
+          <h2 className="text-xs font-semibold tracking-wider text-[#9CA3AF] uppercase">
+            Hasil Terakhir
+          </h2>
+
           {!analysis ? (
-            <div className="p-8 rounded-2xl bg-[#F7F7F5] text-center space-y-2">
-              <Film className="w-8 h-8 mx-auto text-[#5C5C57]" />
-              <h2 className="text-base font-semibold text-[#141413]">Alur Kerja Klip Video</h2>
-              <p className="text-xs text-[#5C5C57] max-w-md mx-auto leading-relaxed">
-                1. Unggah video atau muat contoh DEMO → 2. Analisis Momen → 3. Pilih & Edit kandidat klip → 4. Preview & Ekspor MP4 + .SRT.
-              </p>
+            <div className="bg-[#14161B] rounded-2xl px-5 py-8 text-center text-sm text-[#9CA3AF]">
+              Belum ada potongan klip
             </div>
           ) : (
-            <div className="space-y-5">
-              {/* Filter & Reframe Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E5E5E0]">
-                <div className="flex flex-wrap items-center gap-1.5">
+            <div className="space-y-4">
+              {/* Quiet Category Filter */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {(['all', 'lucu', 'emosional', 'mengejutkan', 'informatif'] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCategoryFilter(cat)}
-                      className={`px-3 min-h-[38px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`px-3 min-h-[38px] rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
                         categoryFilter === cat
-                          ? 'bg-[#141413] text-white'
-                          : 'bg-[#F7F7F5] text-[#5C5C57] hover:text-[#141413]'
+                          ? 'bg-[#E55331] text-white'
+                          : 'bg-[#14161B] text-[#9CA3AF] hover:text-white'
                       }`}
                     >
                       {cat === 'all' ? 'Semua' : cat[0].toUpperCase() + cat.slice(1)}
@@ -570,145 +688,102 @@ export function ViralClipStudioView({
                   ))}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Rasio reframe klip"
-                    value={aspectRatio}
-                    onChange={(e) => setAspectRatio(e.target.value as AspectRatioOption)}
-                    className="min-h-[40px] px-2.5 text-xs bg-[#F7F7F5] border border-[#D8D8D2] rounded-xl font-mono"
-                  >
-                    <option value="9:16">9:16 Vertikal</option>
-                    <option value="1:1">1:1 Persegi</option>
-                    <option value="16:9">16:9 Lanskap</option>
-                  </select>
-                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer min-h-[40px]">
-                    <input
-                      type="checkbox"
-                      checked={burnSubtitles}
-                      onChange={(e) => setBurnSubtitles(e.target.checked)}
-                      className="w-4 h-4 accent-[#D94826]"
-                    />
-                    <span>Bakar Subtitle</span>
-                  </label>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSrtPanel(!showSrtPanel)}
+                  className="text-xs font-medium text-[#9CA3AF] hover:text-white min-h-[38px] px-2"
+                >
+                  {showSrtPanel ? 'Tutup Subtitle' : `Subtitle .SRT (${analysis.cues.length})`}
+                </button>
               </div>
 
-              {/* Ranked Candidate Clips */}
+              {/* Candidate Moment List */}
               <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-semibold text-[#141413]">
-                      Kandidat Momen ({filteredCandidates.length})
-                    </h2>
-                    <p className="text-[11px] text-[#5C5C57]">
-                      Estimasi AI membantu menyaring segmen jelas & menarik, bukan jaminan viral di platform sosial.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={exporting || selectedCount === 0}
-                    onClick={() => handleBatchExport(false)}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-4 bg-[#D94826] hover:bg-[#BF3B1C] text-white text-xs font-semibold rounded-xl transition-colors disabled:opacity-50"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>{exporting ? 'Mengekspor...' : `Ekspor Batch (${selectedCount})`}</span>
-                  </button>
-                </div>
-
                 {filteredCandidates.map((cand) => {
                   const dur = Math.max(0, Math.round(cand.moment.endSec - cand.moment.startSec));
                   const isEditing = editingCandidateId === cand.id;
                   return (
-                    <div
+                    <article
                       key={cand.id}
-                      className={`p-3.5 rounded-xl border transition-colors space-y-2.5 ${
-                        cand.selected ? 'border-[#D94826] bg-[#D94826]/[0.03]' : 'border-[#E5E5E0] bg-white'
+                      className={`p-4 rounded-2xl transition-colors space-y-3 ${
+                        cand.selected
+                          ? 'bg-[#181B22] ring-1 ring-[#E55331]/70'
+                          : 'bg-[#14161B]'
                       }`}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleCandidate(cand.id)}
-                          className="flex items-start gap-2.5 text-left min-h-[44px]"
+                      <button
+                        type="button"
+                        onClick={() => toggleCandidate(cand.id)}
+                        className="w-full flex items-start gap-3 text-left min-h-[44px]"
+                      >
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded flex items-center justify-center shrink-0 ${
+                            cand.selected
+                              ? 'bg-[#E55331] text-white'
+                              : 'bg-[#1F232B] text-transparent'
+                          }`}
                         >
-                          <span
-                            className={`mt-0.5 w-5 h-5 rounded flex items-center justify-center border shrink-0 ${
-                              cand.selected
-                                ? 'bg-[#D94826] border-[#D94826] text-white'
-                                : 'bg-white border-[#C8C8C2]'
-                            }`}
-                          >
-                            {cand.selected && <Check className="w-3.5 h-3.5" />}
-                          </span>
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-mono font-semibold text-[#141413]">#{cand.rank}</span>
-                              <span aria-hidden="true">·</span>
-                              <MomentLabel category={cand.moment.category} />
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums text-[#5C5C57]">
-                                {formatDuration(cand.moment.startSec)}–{formatDuration(cand.moment.endSec)} ({dur}d)
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-[#5C5C57]">
-                                Estimasi AI: {cand.engagementEstimate || 'Sedang'} (non-jaminan)
-                              </span>
-                            </div>
-                            <p className="text-sm font-semibold text-[#141413] mt-0.5">
-                              {cand.recommendedTitle}
-                            </p>
+                          <Check className="w-3.5 h-3.5" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF] font-mono tabular-nums">
+                            <span className="text-[#F3F4F6]">#{cand.rank}</span>
+                            <span>·</span>
+                            <span className="capitalize">{cand.moment.category}</span>
+                            <span>·</span>
+                            <span>
+                              {formatDuration(cand.moment.startSec)}–{formatDuration(cand.moment.endSec)} ({dur}d)
+                            </span>
                           </div>
-                        </button>
-                      </div>
+                          <h3 className="text-sm font-semibold text-[#F3F4F6] mt-0.5">
+                            {cand.recommendedTitle}
+                          </h3>
+                          <p className="text-xs text-[#9CA3AF] mt-1 line-clamp-2">{cand.moment.reason}</p>
+                        </div>
+                      </button>
 
-                      <p className="text-xs text-[#5C5C57]">{cand.moment.reason}</p>
-                      <p className="text-xs text-[#141413] bg-[#F7F7F5] p-2.5 rounded-lg">
-                        <span className="font-semibold">Hook & Caption: </span>
-                        {cand.recommendedCaption} {cand.hashtags.join(' ')}
-                      </p>
-
-                      {/* Action Buttons: Preview, Edit, Export, Thumbnail */}
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {/* Minimal Action Row */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#252932] text-xs">
                         <button
                           type="button"
                           onClick={() => handlePreviewCandidate(cand)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] font-medium rounded-lg"
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#1B1E26] hover:bg-[#232732] text-[#F3F4F6] rounded-lg"
                         >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>Preview Segmen</span>
+                          <Play className="w-3.5 h-3.5 text-[#E55331]" />
+                          <span>Preview</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingCandidateId(isEditing ? null : cand.id)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] font-medium rounded-lg"
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#1B1E26] hover:bg-[#232732] text-[#F3F4F6] rounded-lg"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          <span>{isEditing ? 'Tutup Edit' : 'Edit Klip'}</span>
+                          <span>{isEditing ? 'Tutup' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenThumbnailForClip(cand)}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#1B1E26] hover:bg-[#232732] text-[#F3F4F6] rounded-lg"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>Thumbnail</span>
                         </button>
                         <button
                           type="button"
                           disabled={exporting}
                           onClick={() => exportCandidatesList([cand], false)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#141413] hover:bg-[#2C2C29] text-white font-medium rounded-lg disabled:opacity-50"
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#E55331] hover:bg-[#CF4526] text-white font-semibold rounded-lg ml-auto disabled:opacity-50"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Export Klip Ini</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenThumbnailForClip(cand)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 bg-[#F7F7F5] hover:bg-[#ECECE7] text-[#141413] font-medium rounded-lg"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" />
-                          <span>Thumbnail</span>
+                          <span>Ekspor</span>
                         </button>
                       </div>
 
                       {isEditing && (
-                        <div className="p-3 rounded-xl bg-[#F7F7F5] border border-[#E5E5E0] space-y-2.5 text-xs">
+                        <div className="pt-3 border-t border-[#252932] space-y-2.5 text-xs">
                           <div className="grid grid-cols-2 gap-2">
-                            <label className="space-y-1">
-                              <span className="block text-[#5C5C57]">Mulai (detik)</span>
+                            <label>
+                              <span className="block text-[#9CA3AF] mb-1">Mulai (dtk)</span>
                               <input
                                 type="number"
                                 step={0.5}
@@ -716,11 +791,11 @@ export function ViralClipStudioView({
                                 onChange={(e) =>
                                   updateCandidateWindow(cand.id, Number(e.target.value), cand.moment.endSec)
                                 }
-                                className="w-full min-h-[36px] px-2 bg-white border border-[#D8D8D2] rounded-lg font-mono tabular-nums"
+                                className="w-full min-h-[38px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg font-mono tabular-nums"
                               />
                             </label>
-                            <label className="space-y-1">
-                              <span className="block text-[#5C5C57]">Selesai (detik)</span>
+                            <label>
+                              <span className="block text-[#9CA3AF] mb-1">Selesai (dtk)</span>
                               <input
                                 type="number"
                                 step={0.5}
@@ -728,83 +803,67 @@ export function ViralClipStudioView({
                                 onChange={(e) =>
                                   updateCandidateWindow(cand.id, cand.moment.startSec, Number(e.target.value))
                                 }
-                                className="w-full min-h-[36px] px-2 bg-white border border-[#D8D8D2] rounded-lg font-mono tabular-nums"
+                                className="w-full min-h-[38px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg font-mono tabular-nums"
                               />
                             </label>
                           </div>
-                          <div>
-                            <label className="block text-[#5C5C57] mb-1">Judul Overlay Video</label>
-                            <input
-                              type="text"
-                              value={cand.recommendedTitle}
-                              onChange={(e) =>
-                                updateCandidateField(cand.id, { recommendedTitle: e.target.value })
-                              }
-                              className="w-full min-h-[36px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[#5C5C57] mb-1">Caption / Deskripsi</label>
-                            <input
-                              type="text"
-                              value={cand.recommendedCaption}
-                              onChange={(e) =>
-                                updateCandidateField(cand.id, { recommendedCaption: e.target.value })
-                              }
-                              className="w-full min-h-[36px] px-2.5 bg-white border border-[#D8D8D2] rounded-lg"
-                            />
-                          </div>
+                          <input
+                            aria-label="Judul klip"
+                            type="text"
+                            value={cand.recommendedTitle}
+                            onChange={(e) =>
+                              updateCandidateField(cand.id, { recommendedTitle: e.target.value })
+                            }
+                            className="w-full min-h-[38px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg"
+                          />
+                          <input
+                            aria-label="Caption klip"
+                            type="text"
+                            value={cand.recommendedCaption}
+                            onChange={(e) =>
+                              updateCandidateField(cand.id, { recommendedCaption: e.target.value })
+                            }
+                            className="w-full min-h-[38px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg"
+                          />
                         </div>
                       )}
 
                       {cand.exportedUrl && (
-                        <div className="pt-2 border-t border-[#E5E5E0] space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-emerald-700">Klip Hasil Export Siap Diputar</span>
+                        <div className="pt-3 border-t border-[#252932] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-emerald-300 font-medium">Siap diunduh</span>
                             <div className="flex items-center gap-3">
                               {cand.srtUrl && (
                                 <a
                                   href={`${cand.srtUrl}?download=1`}
                                   download
-                                  className="text-[#5C5C57] hover:text-[#141413] underline"
+                                  className="text-[#9CA3AF] hover:text-white underline"
                                 >
-                                  Unduh SRT
+                                  .SRT
                                 </a>
                               )}
                               <a
                                 href={`${cand.exportedUrl}?download=1`}
                                 download
-                                className="inline-flex items-center gap-1 text-[#D94826] font-semibold hover:underline"
+                                className="text-[#E55331] font-semibold hover:underline"
                               >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>Unduh MP4</span>
+                                Unduh MP4
                               </a>
                             </div>
                           </div>
-                          <video controls src={cand.exportedUrl} className="w-full max-h-[300px] rounded-xl bg-black" />
+                          <video controls src={cand.exportedUrl} className="w-full max-h-[260px] rounded-xl bg-black" />
                         </div>
                       )}
-                    </div>
+                    </article>
                   );
                 })}
               </div>
 
-              {/* Hook, Title & Editable SRT Subtitles */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#E5E5E0]">
-                <div className="space-y-2">
-                  <h3 className="text-xs font-semibold text-[#141413]">Saran Hook & Judul</h3>
-                  <ul className="space-y-1.5 text-xs text-[#5C5C57]">
-                    {analysis.hookSuggestions.slice(0, 4).map((h, i) => (
-                      <li key={i} className="p-2 rounded-lg bg-[#F7F7F5]">
-                        {h}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div className="space-y-2">
+              {/* Collapsible Editable SRT & Hook Suggestions */}
+              {showSrtPanel && (
+                <div className="bg-[#14161B] rounded-2xl p-4 space-y-4 text-xs">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-[#141413]">Subtitle Otomatis (Editable)</h3>
+                    <h3 className="font-semibold text-[#F3F4F6]">Subtitle Otomatis (.SRT)</h3>
                     <button
                       type="button"
                       onClick={() => {
@@ -817,41 +876,51 @@ export function ViralClipStudioView({
                         a.click();
                         URL.revokeObjectURL(url);
                       }}
-                      className="text-xs text-[#D94826] font-medium hover:underline"
+                      className="text-[#E55331] font-medium hover:underline"
                     >
                       Unduh .SRT
                     </button>
                   </div>
-                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                  <div className="max-h-48 overflow-y-auto space-y-1.5">
                     {analysis.cues.map((cue) => (
-                      <div key={cue.id} className="flex items-center gap-2 text-xs">
-                        <span className="font-mono text-[11px] text-[#5C5C57] shrink-0 tabular-nums">
+                      <div key={cue.id} className="flex items-center gap-2">
+                        <span className="font-mono text-[11px] text-[#9CA3AF] shrink-0 tabular-nums">
                           {formatDuration(cue.startSec)}
                         </span>
                         <input
                           type="text"
                           value={cue.text}
                           onChange={(e) => updateCueText(cue.id, e.target.value)}
-                          className="flex-1 min-h-[34px] px-2.5 bg-[#F7F7F5] border border-[#E5E5E0] rounded-lg"
+                          className="flex-1 min-h-[36px] px-2.5 bg-[#1B1E26] text-[#F3F4F6] rounded-lg"
                         />
                       </div>
                     ))}
                   </div>
+                  {analysis.hookSuggestions.length > 0 && (
+                    <div className="pt-3 border-t border-[#252932] space-y-1.5">
+                      <p className="font-semibold text-[#F3F4F6]">Saran Hook</p>
+                      <ul className="space-y-1 text-[#9CA3AF]">
+                        {analysis.hookSuggestions.slice(0, 3).map((h, i) => (
+                          <li key={i}>· {h}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
             </div>
           )}
         </section>
       </div>
 
       {showThumbStudio && (
-        <section className="bg-white border border-[#E5E5E0] rounded-2xl p-4 sm:p-5">
+        <section className="bg-[#14161B] rounded-2xl p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-[#141413]">Pembuat Thumbnail dari Frame Klip</h2>
+            <h2 className="text-sm font-semibold text-[#F3F4F6]">Thumbnail dari Frame Klip</h2>
             <button
               type="button"
               onClick={() => onShowThumbStudioChange(false)}
-              className="text-xs text-[#5C5C57] hover:text-[#141413] min-h-[36px] px-2"
+              className="text-xs text-[#9CA3AF] hover:text-white min-h-[38px] px-2.5"
             >
               Tutup
             </button>

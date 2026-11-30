@@ -21,6 +21,13 @@ import {
   resolveAssetOrMediaPath,
   settleQuotaSlot,
 } from './storage.ts';
+import {
+  completeWithFreeOpenAICompatFallback,
+  isCerebrasConfigured,
+  isGeminiConfigured,
+  isOpenRouterConfigured,
+  redactSecrets,
+} from './providers/freeProviders.ts';
 
 async function withQuotaTransaction<T>(
   meta: {
@@ -28,16 +35,25 @@ async function withQuotaTransaction<T>(
     studio: StudioTarget;
     operation: string;
     model: string;
+    allowTextFallbackKey?: boolean;
   },
   fn: () => Promise<{ result: T; tokenCount?: number }>
 ): Promise<T> {
-  const reservation = await reserveQuotaSlot(meta.isPaidCall, {
-    studio: meta.studio,
-    operation: meta.operation,
-    model: meta.model,
-    provider: meta.isPaidCall ? 'Google Gemini API (Berbayar)' : 'Google Gemini API',
-    unit: 'request',
-  });
+  const providerKeyOk = meta.allowTextFallbackKey
+    ? isGeminiConfigured() || isOpenRouterConfigured() || isCerebrasConfigured()
+    : isGeminiConfigured();
+
+  const reservation = await reserveQuotaSlot(
+    meta.isPaidCall,
+    {
+      studio: meta.studio,
+      operation: meta.operation,
+      model: meta.model,
+      provider: meta.isPaidCall ? 'Google Gemini API (Berbayar)' : 'Google Gemini API',
+      unit: 'request',
+    },
+    providerKeyOk
+  );
   if (!reservation.allowed) {
     throw new Error(reservation.reason);
   }
@@ -91,39 +107,91 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 2): Promise<T> {
 }
 
 async function generateWithFreeFallback(
-  ai: GoogleGenAI,
-  buildParams: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0]
-): Promise<{ response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>; modelUsed: string }> {
-  try {
-    const response = await withRetry(() => ai.models.generateContent(buildParams('gemini-4-hydrogen')), 2);
-    return { response, modelUsed: 'gemini-4-hydrogen' };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const shouldFallback =
-      msg.includes('503') ||
-      msg.includes('500') ||
-      msg.includes('429') ||
-      msg.includes('UNAVAILABLE') ||
-      msg.includes('high demand');
-    if (!shouldFallback) throw err;
-    const response = await withRetry(() => ai.models.generateContent(buildParams('gemini-3.1-flash-lite')), 2);
-    return { response, modelUsed: 'gemini-3.1-flash-lite' };
+  buildParams: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0],
+  textFallback?: { systemInstruction?: string; userPrompt: string; expectJson?: boolean }
+): Promise<{ rawText: string; tokenCount?: number; modelUsed: string }> {
+  const hasGemini = isGeminiConfigured();
+  if (hasGemini) {
+    const ai = getClient();
+    try {
+      const response = await withRetry(() => ai.models.generateContent(buildParams('gemini-4-hydrogen')), 2);
+      return {
+        rawText: (response.text ?? '{}').trim(),
+        tokenCount: response.usageMetadata?.totalTokenCount,
+        modelUsed: 'gemini-4-hydrogen',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const shouldFallback =
+        msg.includes('503') ||
+        msg.includes('500') ||
+        msg.includes('429') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('high demand');
+      if (!shouldFallback) throw err;
+      try {
+        const response = await withRetry(() => ai.models.generateContent(buildParams('gemini-3.1-flash-lite')), 2);
+        return {
+          rawText: (response.text ?? '{}').trim(),
+          tokenCount: response.usageMetadata?.totalTokenCount,
+          modelUsed: 'gemini-3.1-flash-lite',
+        };
+      } catch (err2) {
+        if (textFallback) {
+          try {
+            const freeRes = await completeWithFreeOpenAICompatFallback(textFallback);
+            if (freeRes) {
+              return { rawText: freeRes.text, modelUsed: freeRes.modelUsed };
+            }
+          } catch (fallbackErr) {
+            const gemMsg = formatGeminiError(err2);
+            const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            throw new Error(`${gemMsg} Fallback AI cadangan juga gagal: ${fbMsg}`);
+          }
+        }
+        throw err2;
+      }
+    }
   }
+
+  if (textFallback) {
+    const freeRes = await completeWithFreeOpenAICompatFallback(textFallback);
+    if (freeRes) {
+      return { rawText: freeRes.text, modelUsed: freeRes.modelUsed };
+    }
+  }
+  throw new Error('GEMINI_API_KEY belum tersedia di server. Silakan atur melalui panel Secrets.');
 }
 
 export function formatGeminiError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('PERMISSION_DENIED') || msg.includes('403') || msg.includes('API_KEY_INVALID')) {
-    return 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa GEMINI_API_KEY pada Settings > Secrets.';
+  const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+  if (
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID') ||
+    /Autentikasi .* ditolak|\b401\b|\b403\b/i.test(msg)
+  ) {
+    if (/Cloudflare|Groq|OpenRouter|Cerebras|fal\.ai|BFL|Deepgram/i.test(msg)) {
+      return msg;
+    }
+    return 'Kunci API Gemini tidak valid atau belum memiliki izin (401/403). Periksa GEMINI_API_KEY pada Settings > Secrets.';
   }
   if (msg.includes('503') || msg.includes('high demand') || msg.includes('UNAVAILABLE')) {
     return 'Server AI sedang mengalami lonjakan trafik sementara (503). Tunggu beberapa detik lalu coba lagi, atau susun storyboard manual secara langsung.';
   }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+  if (msg.includes('RESOURCE_EXHAUSTED') || /\b429\b/.test(msg)) {
+    if (/Cloudflare|Groq|OpenRouter|Cerebras/i.test(msg)) {
+      return msg;
+    }
     return 'Batas kuota Gemini API sementara tercapai (429). Coba lagi beberapa saat atau periksa kuota akun.';
   }
-  if (msg.includes('NOT_FOUND') || msg.includes('404')) {
+  if (msg.includes('NOT_FOUND') || /\b404\b/.test(msg)) {
     return 'Model Gemini yang diminta tidak ditemukan atau belum tersedia untuk kunci API ini.';
+  }
+  if (/fetch failed|timeout|timed out|aborted|econnrefused|enotfound|etimedout/i.test(msg)) {
+    if (/Gagal terhubung ke server/i.test(msg)) {
+      return msg;
+    }
+    return 'Gagal terhubung ke layanan AI (masalah jaringan atau batas waktu). Periksa koneksi lalu coba lagi.';
   }
   return msg;
 }
@@ -141,9 +209,9 @@ export async function generateCreativeDirectorPlan(params: {
       studio: 'video',
       operation: 'Sutradara Storyboard & Naskah AI',
       model: 'gemini-4-hydrogen',
+      allowTextFallbackKey: true,
     },
     async () => {
-      const ai = getClient();
   const matchedRefs = matchReferencesForPrompt(params.prompt, params.references);
   const explicitRef = params.selectedReferenceId
     ? params.references.find((r) => r.id === params.selectedReferenceId)
@@ -174,8 +242,7 @@ export async function generateCreativeDirectorPlan(params: {
     }
   }
 
-  parts.push({
-    text: `Kamu adalah Sutradara Kreatif dan Asisten Produksi di APOCAL STUDIO.
+  const directorInstruction = `Kamu adalah Sutradara Kreatif dan Asisten Produksi di APOCAL STUDIO.
 Tugasmu merancang produksi konten video/visual berbahasa Indonesia yang alami, menarik, ringkas, dan siap dirender dari ide pengguna berikut:
 "${params.prompt}"
 
@@ -184,74 +251,79 @@ Jumlah adegan: ${params.sceneCount}
 Referensi visual yang cocok:
 ${refContext}
 
-Hasilkan rencana lengkap dalam bahasa Indonesia yang natural dan mudah dipahami kreator non-teknis.`,
-  });
+Hasilkan JSON valid (tanpa markdown fence) berisi field: title, summary, mood, musicDirection, hookSuggestion, captionSuggestion, hashtags (array string), narrationScript, qualityNotes (array string), scenes (array objek dengan sceneNumber, title, visualPrompt, motionInstruction [zoom-in|zoom-out|pan-left|pan-right|static], narration, cameraAngle, lightingMood, durationSec, colorHex, transition [fade|cut|zoom]).`;
 
-  const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
-    model,
-    contents: { parts },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        required: [
-          'title',
-          'summary',
-          'mood',
-          'musicDirection',
-          'hookSuggestion',
-          'captionSuggestion',
-          'hashtags',
-          'narrationScript',
-          'qualityNotes',
-          'scenes',
-        ],
-        properties: {
-          title: { type: Type.STRING },
-          summary: { type: Type.STRING },
-          mood: { type: Type.STRING },
-          musicDirection: { type: Type.STRING },
-          hookSuggestion: { type: Type.STRING },
-          captionSuggestion: { type: Type.STRING },
-          hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
-          narrationScript: { type: Type.STRING },
-          qualityNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
-          scenes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: [
-                'sceneNumber',
-                'title',
-                'visualPrompt',
-                'motionInstruction',
-                'narration',
-                'cameraAngle',
-                'lightingMood',
-                'durationSec',
-                'colorHex',
-                'transition',
-              ],
-              properties: {
-                sceneNumber: { type: Type.INTEGER },
-                title: { type: Type.STRING },
-                visualPrompt: { type: Type.STRING },
-                motionInstruction: { type: Type.STRING },
-                narration: { type: Type.STRING },
-                cameraAngle: { type: Type.STRING },
-                lightingMood: { type: Type.STRING },
-                durationSec: { type: Type.NUMBER },
-                colorHex: { type: Type.STRING },
-                transition: { type: Type.STRING },
+  parts.push({ text: directorInstruction });
+
+  const { rawText, tokenCount, modelUsed } = await generateWithFreeFallback(
+    (model) => ({
+      model,
+      contents: { parts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          required: [
+            'title',
+            'summary',
+            'mood',
+            'musicDirection',
+            'hookSuggestion',
+            'captionSuggestion',
+            'hashtags',
+            'narrationScript',
+            'qualityNotes',
+            'scenes',
+          ],
+          properties: {
+            title: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            mood: { type: Type.STRING },
+            musicDirection: { type: Type.STRING },
+            hookSuggestion: { type: Type.STRING },
+            captionSuggestion: { type: Type.STRING },
+            hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
+            narrationScript: { type: Type.STRING },
+            qualityNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+            scenes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: [
+                  'sceneNumber',
+                  'title',
+                  'visualPrompt',
+                  'motionInstruction',
+                  'narration',
+                  'cameraAngle',
+                  'lightingMood',
+                  'durationSec',
+                  'colorHex',
+                  'transition',
+                ],
+                properties: {
+                  sceneNumber: { type: Type.INTEGER },
+                  title: { type: Type.STRING },
+                  visualPrompt: { type: Type.STRING },
+                  motionInstruction: { type: Type.STRING },
+                  narration: { type: Type.STRING },
+                  cameraAngle: { type: Type.STRING },
+                  lightingMood: { type: Type.STRING },
+                  durationSec: { type: Type.NUMBER },
+                  colorHex: { type: Type.STRING },
+                  transition: { type: Type.STRING },
+                },
               },
             },
           },
         },
       },
-    },
-  }));
+    }),
+    { userPrompt: directorInstruction, expectJson: true }
+  );
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  const parsed = JSON.parse(cleanedJson || '{}') as {
     title?: string;
     summary?: string;
     mood?: string;
@@ -293,9 +365,8 @@ Hasilkan rencana lengkap dalam bahasa Indonesia yang natural dan mudah dipahami 
 
   const continuityIssues = checkSceneContinuity(scenes);
 
-  const totalTokens = response.usageMetadata?.totalTokenCount;
   return {
-    tokenCount: totalTokens,
+    tokenCount,
     result: {
       id: `plan_${Date.now()}`,
       title: parsed.title || 'Proyek Kreatif Baru',
@@ -331,29 +402,36 @@ export async function enhanceCreativePrompt(prompt: string): Promise<{
       studio: 'shared',
       operation: 'Peningkat Prompt (AI)',
       model: 'gemini-4-hydrogen',
+      allowTextFallbackKey: true,
     },
     async () => {
-      const ai = getClient();
-      const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
-        model,
-        contents: `Perjelas dan perkaya ide konten kreatif berikut dalam bahasa Indonesia agar lebih visual, memiliki pencahayaan dan sudut pandang kamera yang jelas. Pertahankan maksud asli pengguna dan tulis sebagai 1 paragraf siap pakai (maksimal 90 kata):
+      const promptMsg = `Perjelas dan perkaya ide konten kreatif berikut dalam bahasa Indonesia agar lebih visual, memiliki pencahayaan dan sudut pandang kamera yang jelas. Pertahankan maksud asli pengguna dan tulis sebagai 1 paragraf siap pakai (maksimal 90 kata) dalam format JSON {"enhancedPrompt": "..."}.
 
-Ide asli: "${prompt}"`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            required: ['enhancedPrompt'],
-            properties: {
-              enhancedPrompt: { type: Type.STRING },
+Ide asli: "${prompt}"`;
+
+      const { rawText, tokenCount, modelUsed } = await generateWithFreeFallback(
+        (model) => ({
+          model,
+          contents: promptMsg,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              required: ['enhancedPrompt'],
+              properties: {
+                enhancedPrompt: { type: Type.STRING },
+              },
             },
           },
-        },
-      }));
+        }),
+        { userPrompt: promptMsg, expectJson: true }
+      );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as { enhancedPrompt?: string };
+      const parsed = JSON.parse(rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim() || '{}') as {
+        enhancedPrompt?: string;
+      };
       return {
-        tokenCount: response.usageMetadata?.totalTokenCount,
+        tokenCount,
         result: {
           enhancedPrompt: (parsed.enhancedPrompt || prompt).trim(),
           modelUsed,
@@ -374,9 +452,9 @@ export async function reviseCreativePlan(params: {
       studio: 'video',
       operation: 'Revisi Cerdas Storyboard',
       model: 'gemini-4-hydrogen',
+      allowTextFallbackKey: true,
     },
     async () => {
-      const ai = getClient();
   const compactScenes = params.plan.scenes.map((s) => ({
     sceneNumber: s.sceneNumber,
     title: s.title,
@@ -389,9 +467,7 @@ export async function reviseCreativePlan(params: {
     transition: s.transition,
   }));
 
-  const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
-    model,
-    contents: `Kamu adalah Sutradara Kreatif di APOCAL STUDIO. Revisi storyboard berikut sesuai permintaan pengguna tanpa mengubah jumlah atau urutan adegan kecuali diminta:
+  const revisionPrompt = `Kamu adalah Sutradara Kreatif di APOCAL STUDIO. Revisi storyboard berikut sesuai permintaan pengguna tanpa mengubah jumlah atau urutan adegan kecuali diminta:
 
 Instruksi revisi: "${params.instruction}"
 Judul saat ini: "${params.plan.title}"
@@ -401,52 +477,60 @@ Adegan saat ini (JSON):
 ${JSON.stringify(compactScenes)}
 
 Nilai motionInstruction harus salah satu dari: zoom-in, zoom-out, pan-left, pan-right, static.
-Nilai transition harus salah satu dari: fade, cut, zoom.`,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        required: ['title', 'summary', 'mood', 'hookSuggestion', 'narrationScript', 'scenes'],
-        properties: {
-          title: { type: Type.STRING },
-          summary: { type: Type.STRING },
-          mood: { type: Type.STRING },
-          hookSuggestion: { type: Type.STRING },
-          narrationScript: { type: Type.STRING },
-          scenes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: [
-                'sceneNumber',
-                'title',
-                'visualPrompt',
-                'motionInstruction',
-                'narration',
-                'cameraAngle',
-                'lightingMood',
-                'durationSec',
-                'transition',
-              ],
-              properties: {
-                sceneNumber: { type: Type.INTEGER },
-                title: { type: Type.STRING },
-                visualPrompt: { type: Type.STRING },
-                motionInstruction: { type: Type.STRING },
-                narration: { type: Type.STRING },
-                cameraAngle: { type: Type.STRING },
-                lightingMood: { type: Type.STRING },
-                durationSec: { type: Type.NUMBER },
-                transition: { type: Type.STRING },
+Nilai transition harus salah satu dari: fade, cut, zoom.
+Kembalikan JSON dengan field: title, summary, mood, hookSuggestion, narrationScript, scenes.`;
+
+  const { rawText, tokenCount, modelUsed } = await generateWithFreeFallback(
+    (model) => ({
+      model,
+      contents: revisionPrompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ['title', 'summary', 'mood', 'hookSuggestion', 'narrationScript', 'scenes'],
+          properties: {
+            title: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            mood: { type: Type.STRING },
+            hookSuggestion: { type: Type.STRING },
+            narrationScript: { type: Type.STRING },
+            scenes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: [
+                  'sceneNumber',
+                  'title',
+                  'visualPrompt',
+                  'motionInstruction',
+                  'narration',
+                  'cameraAngle',
+                  'lightingMood',
+                  'durationSec',
+                  'transition',
+                ],
+                properties: {
+                  sceneNumber: { type: Type.INTEGER },
+                  title: { type: Type.STRING },
+                  visualPrompt: { type: Type.STRING },
+                  motionInstruction: { type: Type.STRING },
+                  narration: { type: Type.STRING },
+                  cameraAngle: { type: Type.STRING },
+                  lightingMood: { type: Type.STRING },
+                  durationSec: { type: Type.NUMBER },
+                  transition: { type: Type.STRING },
+                },
               },
             },
           },
         },
       },
-    },
-  }));
+    }),
+    { userPrompt: revisionPrompt, expectJson: true }
+  );
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = JSON.parse(rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim() || '{}') as {
     title?: string;
     summary?: string;
     mood?: string;
@@ -482,7 +566,7 @@ Nilai transition harus salah satu dari: fade, cut, zoom.`,
     });
 
   return {
-    tokenCount: response.usageMetadata?.totalTokenCount,
+    tokenCount,
     result: {
       ...params.plan,
       title: parsed.title || params.plan.title,
@@ -612,6 +696,7 @@ export async function transcribeAudioFile(params: {
 export async function analyzeVideoForViralClips(params: {
   durationSec: number;
   transcript: string;
+  transcriptCues?: SubtitleCue[];
   frameJpgPaths: Array<{ timeSec: number; path: string }>;
   videoTitle: string;
 }): Promise<{
@@ -628,9 +713,9 @@ export async function analyzeVideoForViralClips(params: {
       studio: 'clips',
       operation: 'Analisis Momen Klip Video',
       model: 'gemini-4-hydrogen',
+      allowTextFallbackKey: true,
     },
     async () => {
-      const ai = getClient();
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
   for (const frame of params.frameJpgPaths.slice(0, 6)) {
@@ -644,8 +729,7 @@ export async function analyzeVideoForViralClips(params: {
     }
   }
 
-  parts.push({
-    text: `Kamu adalah editor video viral berpengalaman di APOCAL STUDIO.
+  const promptText = `Kamu adalah editor video viral berpengalaman di APOCAL STUDIO.
 Analisis video berdurasi ${params.durationSec.toFixed(1)} detik dengan judul "${params.videoTitle}".
 Transkrip audio (jika tersedia):
 "${params.transcript || 'Audio berupa musik/suara latar tanpa dialog panjang; analisis berdasarkan frame visual dan struktur bab.'}"
@@ -654,67 +738,71 @@ Waktu frame sampel yang dikirim: ${params.frameJpgPaths.map((f) => `${f.timeSec.
 
 Temukan 3 sampai 5 momen kandidat klip terbaik dengan kategori: "lucu", "emosional", "mengejutkan", atau "informatif".
 Pastikan startSec dan endSec berada di antara 0 dan ${params.durationSec.toFixed(1)}, dengan panjang tiap klip minimal 3 detik.
-Buat juga subtitle cues berbahasa Indonesia yang sinkron, 4 saran hook 3 detik pertama, 4 saran judul singkat, dan 3 saran caption media sosial.`,
-  });
+Buat juga subtitle cues berbahasa Indonesia yang sinkron, 4 saran hook 3 detik pertama, 4 saran judul singkat, dan 3 saran caption media sosial. Kembalikan JSON valid.`;
 
-  const { response, modelUsed } = await generateWithFreeFallback(ai, (model) => ({
-    model,
-    contents: { parts },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        required: ['hookSuggestions', 'titleSuggestions', 'captionSuggestions', 'cues', 'moments'],
-        properties: {
-          hookSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          titleSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          captionSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          cues: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: ['startSec', 'endSec', 'text'],
-              properties: {
-                startSec: { type: Type.NUMBER },
-                endSec: { type: Type.NUMBER },
-                text: { type: Type.STRING },
+  parts.push({ text: promptText });
+
+  const { rawText, tokenCount, modelUsed } = await generateWithFreeFallback(
+    (model) => ({
+      model,
+      contents: { parts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ['hookSuggestions', 'titleSuggestions', 'captionSuggestions', 'cues', 'moments'],
+          properties: {
+            hookSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            titleSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            captionSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            cues: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['startSec', 'endSec', 'text'],
+                properties: {
+                  startSec: { type: Type.NUMBER },
+                  endSec: { type: Type.NUMBER },
+                  text: { type: Type.STRING },
+                },
               },
             },
-          },
-          moments: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: [
-                'startSec',
-                'endSec',
-                'category',
-                'title',
-                'reason',
-                'hookLine',
-                'captionLine',
-                'emotionalPull',
-                'clarityScore',
-              ],
-              properties: {
-                startSec: { type: Type.NUMBER },
-                endSec: { type: Type.NUMBER },
-                category: { type: Type.STRING },
-                title: { type: Type.STRING },
-                reason: { type: Type.STRING },
-                hookLine: { type: Type.STRING },
-                captionLine: { type: Type.STRING },
-                emotionalPull: { type: Type.INTEGER },
-                clarityScore: { type: Type.INTEGER },
+            moments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: [
+                  'startSec',
+                  'endSec',
+                  'category',
+                  'title',
+                  'reason',
+                  'hookLine',
+                  'captionLine',
+                  'emotionalPull',
+                  'clarityScore',
+                ],
+                properties: {
+                  startSec: { type: Type.NUMBER },
+                  endSec: { type: Type.NUMBER },
+                  category: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  reason: { type: Type.STRING },
+                  hookLine: { type: Type.STRING },
+                  captionLine: { type: Type.STRING },
+                  emotionalPull: { type: Type.INTEGER },
+                  clarityScore: { type: Type.INTEGER },
+                },
               },
             },
           },
         },
       },
-    },
-  }));
+    }),
+    { userPrompt: promptText, expectJson: true }
+  );
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = JSON.parse(rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim() || '{}') as {
     hookSuggestions?: string[];
     titleSuggestions?: string[];
     captionSuggestions?: string[];
@@ -744,15 +832,18 @@ Buat juga subtitle cues berbahasa Indonesia yang sinkron, 4 saran hook 3 detik p
     };
   });
 
-  const cues: SubtitleCue[] = (parsed.cues ?? []).map((c, idx) => ({
+  const aiCues: SubtitleCue[] = (parsed.cues ?? []).map((c, idx) => ({
     id: `cue_${idx + 1}`,
     startSec: Math.max(0, Number(c.startSec) || idx * 2.5),
     endSec: Math.min(params.durationSec, Math.max((Number(c.startSec) || idx * 2.5) + 0.8, Number(c.endSec) || (idx + 1) * 2.5)),
     text: (c.text || '').trim(),
   })).filter((c) => c.text.length > 0);
 
+  // Prefer timestamp-accurate Whisper/Deepgram cues when non-empty
+  const cues = params.transcriptCues && params.transcriptCues.length > 0 ? params.transcriptCues : aiCues;
+
   return {
-    tokenCount: response.usageMetadata?.totalTokenCount,
+    tokenCount,
     result: {
       cues,
       moments,
@@ -780,28 +871,33 @@ export async function chatWithAssistant(params: {
       studio: 'shared',
       operation: 'Asisten AI Studio',
       model: 'gemini-4-hydrogen',
+      allowTextFallbackKey: true,
     },
     async () => {
-      const ai = getClient();
-      const { response } = await generateWithFreeFallback(ai, (model) => ({
-        model,
-        contents: `Pengguna sedang berada di tab "${params.activeTab}" di APOCAL STUDIO.
+      const chatPrompt = `Pengguna sedang berada di tab "${params.activeTab}" di APOCAL STUDIO.
 Pesan pengguna: "${params.message}"
-Berikan jawaban singkat, hangat, praktis dalam bahasa Indonesia untuk membantu kreator non-teknis. Jika cocok, sarankan tab tujuan (photo, video, clips, projects, settings) dan contoh prompt siap pakai.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING },
-              suggestedTab: { type: Type.STRING },
-              suggestedPrompt: { type: Type.STRING },
+Berikan jawaban singkat, hangat, praktis dalam bahasa Indonesia untuk membantu kreator non-teknis. Jika cocok, sarankan tab tujuan (photo, video, clips, projects, settings) dan contoh prompt siap pakai dalam JSON {"reply": "...", "suggestedTab": "...", "suggestedPrompt": "..."}.`;
+
+      const { rawText, tokenCount } = await generateWithFreeFallback(
+        (model) => ({
+          model,
+          contents: chatPrompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: { type: Type.STRING },
+                suggestedTab: { type: Type.STRING },
+                suggestedPrompt: { type: Type.STRING },
+              },
             },
           },
-        },
-      }));
+        }),
+        { userPrompt: chatPrompt, expectJson: true }
+      );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = JSON.parse(rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim() || '{}') as {
         reply?: string;
         suggestedTab?: string;
         suggestedPrompt?: string;
@@ -815,7 +911,7 @@ Berikan jawaban singkat, hangat, praktis dalam bahasa Indonesia untuk membantu k
       const mapped = parsed.suggestedTab && legacyMap[parsed.suggestedTab] ? legacyMap[parsed.suggestedTab] : parsed.suggestedTab;
       const validTabs = new Set(['photo', 'video', 'clips', 'projects', 'settings']);
       return {
-        tokenCount: response.usageMetadata?.totalTokenCount,
+        tokenCount,
         result: {
           reply: parsed.reply || 'Siap! Ceritakan saja foto, video, atau klip apa yang ingin Anda buat hari ini.',
           suggestedTab: validTabs.has(String(mapped))

@@ -46,7 +46,23 @@ import {
   probeMedia,
   renderMultiSceneVideo,
   renderViralClip,
+  validateRenderedVideo,
 } from './mediaEngine.ts';
+import {
+  generateCloudflareFluxImage,
+  isCloudflareConfigured,
+  isGroqConfigured,
+  transcribeWithGroqWhisper,
+} from './providers/freeProviders.ts';
+import {
+  generateBflPhoto,
+  generateFalAiVideo,
+  generateFalPhoto,
+  isBflConfigured,
+  isDeepgramConfigured,
+  isFalConfigured,
+  transcribeWithDeepgram,
+} from './providers/paidProviders.ts';
 import { inspectBufferSignature, validateUploadedMedia } from './mediaValidation.ts';
 import {
   claimInitialOwnerPasscode,
@@ -150,6 +166,21 @@ function validateClipRangeAgainstProbe(
     );
   }
   return clampClipWindow(start, end, realDurationSec);
+}
+
+function isCostGuardBlockMessage(msg: string): boolean {
+  return /cost guard|free guard|mode berbayar|izin berbayar|batas aman kuota harian|fal_key|bfl_api_key|deepgram_api_key/i.test(
+    msg
+  );
+}
+
+function resolveAiErrorHttpStatus(msg: string, isAborted = false): number {
+  if (isAborted) return 409;
+  if (isCostGuardBlockMessage(msg)) return 402;
+  if (/\(429\)|RESOURCE_EXHAUSTED|kuota.*penuh atau habis|batas kuota .* tercapai/i.test(msg)) {
+    return 429;
+  }
+  return 400;
 }
 
 export function createApiRouter(): express.Router {
@@ -542,10 +573,35 @@ export function createApiRouter(): express.Router {
           targetMime = 'audio/mp3';
         }
 
-        const { transcript, modelUsed } = await transcribeAudioFile({
-          filePath: targetPath,
-          mimeType: targetMime,
-        });
+        const requestedModelId = req.body?.modelId ? String(req.body.modelId).trim() : '';
+        let transcript = '';
+        let cues: SubtitleCue[] = [];
+        let modelUsed = 'gemini-3.5-transcribe';
+
+        if (requestedModelId === 'deepgram-nova-3') {
+          const dg = await transcribeWithDeepgram({ filePath: targetPath });
+          transcript = dg.transcript;
+          cues = dg.cues;
+          modelUsed = dg.modelUsed;
+        } else if (requestedModelId === 'groq-whisper-v3-turbo' || (!requestedModelId && isGroqConfigured())) {
+          try {
+            const gq = await transcribeWithGroqWhisper({ filePath: targetPath });
+            transcript = gq.transcript;
+            cues = gq.cues;
+            modelUsed = gq.modelUsed;
+          } catch (groqErr) {
+            if (requestedModelId === 'groq-whisper-v3-turbo') {
+              throw groqErr;
+            }
+            const gem = await transcribeAudioFile({ filePath: targetPath, mimeType: targetMime });
+            transcript = gem.transcript;
+            modelUsed = gem.modelUsed;
+          }
+        } else {
+          const gem = await transcribeAudioFile({ filePath: targetPath, mimeType: targetMime });
+          transcript = gem.transcript;
+          modelUsed = gem.modelUsed;
+        }
 
         updateJob(job.id, {
           status: 'completed',
@@ -554,11 +610,12 @@ export function createApiRouter(): express.Router {
         });
 
         const dbNow = loadDb();
-        res.json({ transcript, modelUsed, costGuard: dbNow.costGuard });
+        res.json({ transcript, cues, modelUsed, costGuard: dbNow.costGuard });
       } catch (err) {
         const msg = formatGeminiError(err);
         updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-        res.status(400).json({ error: msg });
+        const blocked = isCostGuardBlockMessage(msg);
+        res.status(resolveAiErrorHttpStatus(msg)).json({ error: msg, blockedByCostGuard: blocked });
       } finally {
         fs.rmSync(req.file.path, { force: true });
         if (tempMp3) fs.rmSync(tempMp3, { force: true });
@@ -908,25 +965,90 @@ export function createApiRouter(): express.Router {
     };
     const effectivePrompt = `${modeHintMap[mode] || ''}${prompt}`;
 
+    const isCfModel = modelId === 'cloudflare-flux-1-schnell';
+    const isFalModel =
+      modelId === 'fal-flux-2-pro' ||
+      modelId === 'fal-flux-kontext' ||
+      modelId === 'fal-bria-rmbg' ||
+      modelId === 'fal-aurasr';
+    const isBflModel = modelId === 'bfl-flux-2-pro';
+
+    const modelReady = isCfModel
+      ? isCloudflareConfigured()
+      : isFalModel
+      ? db.costGuard.allowPaidModels && isFalConfigured()
+      : isBflModel
+      ? db.costGuard.allowPaidModels && isBflConfigured()
+      : db.costGuard.allowPaidModels && db.costGuard.geminiKeyConfigured;
+
     const { job } = createJob({
       title: `Foto AI (${mode}): ${title.slice(0, 32)}`,
       type: 'photo-gen',
       studio: 'photo',
       modelUsed: modelId,
-      capabilityStatus: db.costGuard.allowPaidModels && db.costGuard.geminiKeyConfigured ? 'WORKING' : 'NEEDS_CONFIGURATION',
-      detail: 'Memproses generasi gambar lewat Gemini Image AI...',
+      capabilityStatus: modelReady ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      detail: `Memproses gambar lewat ${modelId}...`,
     });
 
     try {
-      const { base64Data, mimeType, modelUsed } = await generatePaidAiImage({
-        prompt: effectivePrompt,
-        aspectRatio,
-        modelId,
-        referenceImageUrls: refUrls,
-      });
-      const buffer = Buffer.from(base64Data, 'base64');
+      let buffer: Buffer;
+      let mimeType: string;
+      let modelUsed: string;
+      let providerName: string;
+
+      if (isCfModel) {
+        if (refUrls.length > 0 && mode !== 'text-to-image') {
+          throw new Error(
+            'FLUX.1 Schnell (Cloudflare Rp 0) hanya mendukung Text to Image. Untuk edit foto/hapus latar, gunakan Kanvas Lokal Rp 0 atau aktifkan model fal.ai Pro di Pengaturan.'
+          );
+        }
+        const cf = await generateCloudflareFluxImage({
+          prompt: effectivePrompt,
+          aspectRatio,
+        });
+        buffer = cf.buffer;
+        mimeType = cf.mimeType;
+        modelUsed = cf.modelUsed;
+        providerName = 'Cloudflare Workers AI (Gratis Harian)';
+      } else if (isFalModel) {
+        const falOut = await generateFalPhoto({
+          modelId,
+          mode,
+          prompt: effectivePrompt,
+          aspectRatio,
+          referenceImageUrls: refUrls,
+        });
+        buffer = falOut.buffer;
+        mimeType = falOut.mimeType;
+        modelUsed = falOut.modelUsed;
+        providerName = falOut.providerName;
+      } else if (isBflModel) {
+        const bflOut = await generateBflPhoto({
+          prompt: effectivePrompt,
+          aspectRatio,
+        });
+        buffer = bflOut.buffer;
+        mimeType = bflOut.mimeType;
+        modelUsed = bflOut.modelUsed;
+        providerName = bflOut.providerName;
+      } else {
+        const gem = await generatePaidAiImage({
+          prompt: effectivePrompt,
+          aspectRatio,
+          modelId,
+          referenceImageUrls: refUrls,
+        });
+        buffer = Buffer.from(gem.base64Data, 'base64');
+        mimeType = gem.mimeType;
+        modelUsed = gem.modelUsed;
+        providerName = 'Google Gemini API (Berbayar)';
+      }
+
       const sig = inspectBufferSignature(buffer);
-      const ext = sig === 'png' ? '.png' : '.jpg';
+      if (sig !== 'png' && sig !== 'jpeg' && sig !== 'webp') {
+        throw new Error(`Hasil gambar bukan format JPG/PNG/WebP yang valid (signature: ${sig}).`);
+      }
+      const ext = sig === 'png' ? '.png' : sig === 'webp' ? '.webp' : '.jpg';
       const filename = `ai_foto_${Date.now()}${ext}`;
       const outPath = path.join(MEDIA_FOLDERS.references, filename);
       fs.writeFileSync(outPath, buffer);
@@ -947,7 +1069,7 @@ export function createApiRouter(): express.Router {
         sourceImageUrl,
         referenceIds,
         modelUsed,
-        providerName: 'Google Gemini API (Berbayar)',
+        providerName,
         isLocalProcessing: false,
         parentId: rootId,
         version: rootId ? maxVersion + 1 : 1,
@@ -982,8 +1104,12 @@ export function createApiRouter(): express.Router {
     } catch (err) {
       const msg = formatGeminiError(err);
       updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      const blocked = /cost guard|free guard|berbayar|kuota/i.test(msg);
-      res.status(blocked ? 402 : 400).json({ error: msg, blockedByCostGuard: blocked, jobId: job.id });
+      const blocked = isCostGuardBlockMessage(msg);
+      res.status(resolveAiErrorHttpStatus(msg)).json({
+        error: msg,
+        blockedByCostGuard: blocked,
+        jobId: job.id,
+      });
     }
   });
 
@@ -1030,7 +1156,9 @@ export function createApiRouter(): express.Router {
       });
       res.json({ imageUrl, asset, modelUsed });
     } catch (err) {
-      res.status(402).json({ error: formatGeminiError(err), blockedByCostGuard: true });
+      const msg = formatGeminiError(err);
+      const blocked = isCostGuardBlockMessage(msg);
+      res.status(resolveAiErrorHttpStatus(msg)).json({ error: msg, blockedByCostGuard: blocked });
     }
   });
 
@@ -1057,7 +1185,97 @@ export function createApiRouter(): express.Router {
       });
       res.json({ audioUrl, lyrics, asset });
     } catch (err) {
-      res.status(402).json({ error: formatGeminiError(err), blockedByCostGuard: true });
+      const msg = formatGeminiError(err);
+      const blocked = isCostGuardBlockMessage(msg);
+      res.status(resolveAiErrorHttpStatus(msg)).json({ error: msg, blockedByCostGuard: blocked });
+    }
+  });
+
+  // Cost-Guarded Generative Video AI (fal.ai Hailuo / Wan 2.5)
+  router.post('/creative/generate-video', rateLimit('ai', 10, 60_000), async (req, res) => {
+    const prompt = String(req.body?.prompt || '').trim();
+    const aspectRatio = (req.body?.aspectRatio || '9:16') as AspectRatioOption;
+    const modelId = req.body?.modelId === 'fal-wan-video' ? 'fal-wan-video' : 'fal-hailuo-video';
+    const referenceImageUrl = req.body?.referenceImageUrl ? String(req.body.referenceImageUrl).trim() : undefined;
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt video AI tidak boleh kosong.' });
+      return;
+    }
+
+    const dbBefore = loadDb();
+    const { job, signal } = createJob({
+      title: `Video AI (${modelId}): ${prompt.slice(0, 32)}`,
+      type: 'video-gen',
+      studio: 'video',
+      modelUsed: modelId,
+      capabilityStatus: dbBefore.costGuard.allowPaidModels && isFalConfigured() ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      detail: 'Memvalidasi Free Guard & mengirim permintaan video generatif...',
+    });
+
+    const filename = `ai_vid_${Date.now()}.mp4`;
+    const outPath = path.join(MEDIA_FOLDERS.exports, filename);
+
+    try {
+      const { buffer, modelUsed } = await generateFalAiVideo({
+        modelId,
+        prompt,
+        aspectRatio,
+        referenceImageUrl,
+        signal,
+      });
+
+      fs.writeFileSync(outPath, buffer);
+      const probe = await validateRenderedVideo(outPath);
+      if (!probe.width || probe.width <= 0 || !probe.durationSec || probe.durationSec <= 0) {
+        throw new Error('Video hasil dari provider tidak valid atau korup.');
+      }
+
+      const videoUrl = `/api/media/exports/${filename}`;
+      const asset = registerDownload({
+        name: filename,
+        kind: 'video',
+        url: videoUrl,
+        mimeType: 'video/mp4',
+        sizeLabel: formatBytes(buffer.byteLength),
+        sourceLabel: `Video AI Generatif (${modelUsed})`,
+        studio: 'video',
+      });
+
+      updateJob(job.id, {
+        status: 'completed',
+        progress: 100,
+        detail: `Video AI selesai (${probe.durationSec} detik, ${probe.width}x${probe.height}).`,
+        outputUrl: videoUrl,
+      });
+
+      const dbNow = loadDb();
+      res.json({
+        videoUrl,
+        asset,
+        probe,
+        modelUsed,
+        costGuard: dbNow.costGuard,
+        creditLedger: buildCreditLedgerState(dbNow),
+        jobId: job.id,
+      });
+    } catch (err) {
+      if (fs.existsSync(outPath)) {
+        fs.rmSync(outPath, { force: true });
+      }
+      const msg = formatGeminiError(err);
+      updateJob(job.id, {
+        status: signal.aborted ? 'cancelled' : 'failed',
+        progress: 100,
+        error: msg,
+        detail: msg,
+      });
+      const blocked = isCostGuardBlockMessage(msg);
+      res.status(resolveAiErrorHttpStatus(msg, signal.aborted)).json({
+        error: msg,
+        blockedByCostGuard: blocked,
+        jobId: job.id,
+      });
     }
   });
 
@@ -1194,18 +1412,49 @@ export function createApiRouter(): express.Router {
         framePaths.push({ timeSec: frameTimes[i], path: framePath });
       }
 
+      const sttModelId = req.body?.sttModelId ? String(req.body.sttModelId).trim() : '';
       let transcript = '';
+      let transcriptCues: SubtitleCue[] = [];
+
       if (realProbe.hasAudio) {
         updateJob(job.id, { progress: 40, detail: 'Mentranskripsi suara dari video...' });
         const audioPath = path.join(MEDIA_FOLDERS.temp, `vaudio_${Date.now()}.mp3`);
         tempFiles.push(audioPath);
         const extracted = await extractAudioForTranscription(videoPath, audioPath, signal);
         if (extracted) {
-          try {
-            const tr = await transcribeAudioFile({ filePath: audioPath, mimeType: 'audio/mp3' });
-            transcript = tr.transcript;
-          } catch {
-            // Continue with visual frame analysis if audio has no speech
+          if (sttModelId === 'deepgram-nova-3') {
+            const dg = await transcribeWithDeepgram({
+              filePath: audioPath,
+              maxDurationSec: realProbe.durationSec,
+            });
+            transcript = dg.transcript;
+            transcriptCues = dg.cues;
+          } else if (sttModelId === 'groq-whisper-v3-turbo' || (!sttModelId && isGroqConfigured())) {
+            try {
+              const gq = await transcribeWithGroqWhisper({
+                filePath: audioPath,
+                maxDurationSec: realProbe.durationSec,
+              });
+              transcript = gq.transcript;
+              transcriptCues = gq.cues;
+            } catch (groqErr) {
+              if (sttModelId === 'groq-whisper-v3-turbo') {
+                throw groqErr;
+              }
+              try {
+                const tr = await transcribeAudioFile({ filePath: audioPath, mimeType: 'audio/mp3' });
+                transcript = tr.transcript;
+              } catch {
+                // Continue with visual frame analysis if audio has no speech
+              }
+            }
+          } else {
+            try {
+              const tr = await transcribeAudioFile({ filePath: audioPath, mimeType: 'audio/mp3' });
+              transcript = tr.transcript;
+            } catch {
+              // Continue with visual frame analysis if audio has no speech
+            }
           }
         }
       }
@@ -1215,6 +1464,7 @@ export function createApiRouter(): express.Router {
       const aiResult = await analyzeVideoForViralClips({
         durationSec: realProbe.durationSec,
         transcript,
+        transcriptCues,
         frameJpgPaths: framePaths,
         videoTitle: safeTitle,
       });
@@ -1259,7 +1509,8 @@ export function createApiRouter(): express.Router {
     } catch (err) {
       const msg = formatGeminiError(err);
       updateJob(job.id, { status: 'failed', progress: 100, error: msg, detail: msg });
-      res.status(400).json({ error: msg, jobId: job.id });
+      const blocked = isCostGuardBlockMessage(msg);
+      res.status(resolveAiErrorHttpStatus(msg)).json({ error: msg, blockedByCostGuard: blocked, jobId: job.id });
     } finally {
       for (const f of tempFiles) {
         fs.rmSync(f, { force: true });

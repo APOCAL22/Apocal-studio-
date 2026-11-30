@@ -9,6 +9,7 @@ import {
   duplicateScene,
   evaluateCostGuard,
   formatSrtTimestamp,
+  groqVerboseJsonToCues,
   matchReferencesForPrompt,
   rankClipCandidates,
   reorderScenes,
@@ -325,4 +326,128 @@ test('duplicateScene copies scene safely and renumbers scenes cleanly', () => {
   assert.notEqual(duplicated[1].id, duplicated[0].id);
   assert.match(duplicated[1].title, /\(Salinan\)/);
   assert.equal(duplicated[1].referenceImageUrl, '/kopi.jpg');
+});
+
+test('Multi-provider catalog and Free-First routing handle Cloudflare, Groq, Fal, Deepgram, and Cost Guard locks cleanly', () => {
+  const ledger: CreditLedgerState = {
+    freeQuotaUnit: 'request',
+    freeQuotaRemaining: 80,
+    freeQuotaLimit: 100,
+    promoCreditsRemaining: 0,
+    promoCreditsStatus: 'unverified',
+    apocalInternalCredits: 800,
+    localProcessingCostRp: 0,
+    resetScheduleLabel: 'Reset harian',
+    transactions: [],
+  };
+
+  // Unconfigured providers report NEEDS_SETUP
+  const unconfiguredCatalog = buildModelCatalog(baseGuard, ledger);
+  assert.equal(
+    unconfiguredCatalog.find((m) => m.id === 'cloudflare-flux-1-schnell')?.integrationStatus,
+    'NEEDS_SETUP'
+  );
+  assert.equal(
+    unconfiguredCatalog.find((m) => m.id === 'fal-flux-2-pro')?.integrationStatus,
+    'NEEDS_SETUP'
+  );
+
+  // Configured Cloudflare & Groq activate Rp 0 Smart routing
+  const freeProvidersGuard: CostGuardState = {
+    ...baseGuard,
+    providers: {
+      gemini: true,
+      cloudflare: true,
+      groq: true,
+      openrouter: true,
+      cerebras: true,
+      fal: true,
+      bfl: false,
+      deepgram: true,
+    },
+  };
+  const configuredCatalog = buildModelCatalog(freeProvidersGuard, ledger);
+  assert.equal(
+    configuredCatalog.find((m) => m.id === 'cloudflare-flux-1-schnell')?.integrationStatus,
+    'ACTIVE'
+  );
+  assert.equal(
+    configuredCatalog.find((m) => m.id === 'groq-whisper-v3-turbo')?.integrationStatus,
+    'ACTIVE'
+  );
+  // Even with FAL_KEY set, allowPaidModels: false keeps Fal & Deepgram locked
+  assert.equal(
+    configuredCatalog.find((m) => m.id === 'fal-flux-2-pro')?.integrationStatus,
+    'NEEDS_SETUP'
+  );
+  assert.equal(
+    configuredCatalog.find((m) => m.id === 'fal-hailuo-video')?.integrationStatus,
+    'NEEDS_SETUP'
+  );
+
+  // Smart Image picks Cloudflare Rp 0 first when configured
+  const smartPhotoFree = directSmartAI({
+    studio: 'photo',
+    task: 'ai-image-gen',
+    prompt: 'Foto kopi hangat',
+    selectionMode: 'smart',
+    costGuard: freeProvidersGuard,
+    creditLedger: ledger,
+  });
+  assert.equal(smartPhotoFree.selectedModel.id, 'cloudflare-flux-1-schnell');
+  assert.equal(smartPhotoFree.allowed, true);
+  assert.equal(smartPhotoFree.requiresPaidApproval, false);
+
+  // Smart STT picks Groq Whisper Rp 0 first when configured
+  const smartSttFree = directSmartAI({
+    studio: 'clips',
+    task: 'audio-transcription',
+    prompt: 'Transkrip video',
+    selectionMode: 'smart',
+    costGuard: freeProvidersGuard,
+    creditLedger: ledger,
+  });
+  assert.equal(smartSttFree.selectedModel.id, 'groq-whisper-v3-turbo');
+  assert.equal(smartSttFree.allowed, true);
+
+  // Generative AI video hard-blocked in Rp 0 mode even if FAL_KEY is configured
+  const blockedVideoAi = directSmartAI({
+    studio: 'video',
+    task: 'ai-video-gen',
+    prompt: 'Video sinematik',
+    selectionMode: 'smart',
+    costGuard: freeProvidersGuard,
+    creditLedger: ledger,
+  });
+  assert.equal(blockedVideoAi.selectedModel.id, 'fal-hailuo-video');
+  assert.equal(blockedVideoAi.allowed, false);
+  assert.equal(blockedVideoAi.requiresPaidApproval, true);
+
+  // Unlocking allowPaidModels allows Fal Video AI when FAL_KEY is configured
+  const unlockedVideoAi = directSmartAI({
+    studio: 'video',
+    task: 'ai-video-gen',
+    prompt: 'Video sinematik',
+    selectionMode: 'smart',
+    costGuard: { ...freeProvidersGuard, allowPaidModels: true },
+    creditLedger: ledger,
+  });
+  assert.equal(unlockedVideoAi.allowed, true);
+});
+
+test('groqVerboseJsonToCues converts timestamp segments cleanly and filters blanks', () => {
+  const cues = groqVerboseJsonToCues(
+    [
+      { start: 0.4, end: 3.2, text: '  Halo semuanya! ' },
+      { start: 3.5, end: 4.0, text: '   ' },
+      { start: 5.1234, end: 18.0, text: 'Tips penting hari ini.' },
+    ],
+    15
+  );
+  assert.equal(cues.length, 2);
+  assert.equal(cues[0].startSec, 0.4);
+  assert.equal(cues[0].endSec, 3.2);
+  assert.equal(cues[0].text, 'Halo semuanya!');
+  assert.equal(cues[1].startSec, 5.12);
+  assert.equal(cues[1].endSec, 15);
 });

@@ -73,6 +73,9 @@ export interface ModelCatalogEntry {
   rateLimitInfo: string;
   licenseTerms: string;
   billingUnit: 'request' | 'token' | 'detik pemrosesan' | 'kredit internal' | 'gratis lokal';
+  costTier?: 'free-local' | 'free-daily' | 'trial-credit' | 'paid';
+  estimatedCostLabel?: string;
+  requiredEnvVars?: string[];
   isPaidModel: boolean;
   unavailableReason?: string;
 }
@@ -277,7 +280,8 @@ export interface JobItem {
     | 'viral-export'
     | 'thumbnail'
     | 'video-edit'
-    | 'photo-gen';
+    | 'photo-gen'
+    | 'video-gen';
   studio?: StudioTarget;
   status: JobStatus;
   progress: number;
@@ -302,6 +306,17 @@ export interface DownloadAsset {
   createdAt: string;
 }
 
+export interface ProviderAvailability {
+  gemini: boolean;
+  cloudflare: boolean;
+  groq: boolean;
+  openrouter: boolean;
+  cerebras: boolean;
+  fal: boolean;
+  bfl: boolean;
+  deepgram: boolean;
+}
+
 export interface CostGuardState {
   allowPaidModels: boolean;
   dailyFreeCallsLimit: number;
@@ -309,6 +324,7 @@ export interface CostGuardState {
   maxUploadMb: number;
   lastResetDate: string;
   geminiKeyConfigured: boolean;
+  providers?: ProviderAvailability;
 }
 
 export interface CapabilityMatrixItem {

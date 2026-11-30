@@ -2,22 +2,22 @@ import type { CapabilityStatus, ModelIntegrationStatus, MomentCategory } from '.
 
 export function StatusTag({ status }: { status: CapabilityStatus }) {
   const styles: Record<CapabilityStatus, string> = {
-    WORKING: 'border-emerald-700/25 bg-emerald-50 text-emerald-800',
-    DEMO: 'border-amber-700/25 bg-amber-50 text-amber-800',
-    UNAVAILABLE: 'border-rose-700/25 bg-rose-50 text-rose-800',
-    NEEDS_CONFIGURATION: 'border-stone-300 bg-stone-100 text-stone-700',
+    WORKING: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-300',
+    DEMO: 'border-amber-500/30 bg-amber-500/12 text-amber-300',
+    UNAVAILABLE: 'border-rose-500/30 bg-rose-500/12 text-rose-300',
+    NEEDS_CONFIGURATION: 'border-[#323846] bg-[#1D212B] text-[#9CA3AF]',
   };
 
   const labels: Record<CapabilityStatus, string> = {
     WORKING: 'WORKING',
     DEMO: 'DEMO',
     UNAVAILABLE: 'UNAVAILABLE',
-    NEEDS_CONFIGURATION: 'NEEDS CONFIGURATION',
+    NEEDS_CONFIGURATION: 'NEEDS SETUP',
   };
 
   return (
     <span
-      className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium tracking-wide border rounded ${styles[status]} whitespace-nowrap shrink-0`}
+      className={`inline-flex items-center px-2 py-0.5 text-[10px] font-mono font-medium tracking-wide border rounded-md ${styles[status]} whitespace-nowrap shrink-0`}
     >
       {labels[status]}
     </span>
@@ -26,12 +26,12 @@ export function StatusTag({ status }: { status: CapabilityStatus }) {
 
 export function ModelStatusBadge({ status }: { status: ModelIntegrationStatus }) {
   const styles: Record<ModelIntegrationStatus, string> = {
-    ACTIVE: 'border-emerald-700/25 bg-emerald-50 text-emerald-800',
-    LIMITED: 'border-amber-700/25 bg-amber-50 text-amber-800',
-    DEMO: 'border-sky-700/25 bg-sky-50 text-sky-800',
-    UNAVAILABLE: 'border-rose-700/25 bg-rose-50 text-rose-800',
-    NEEDS_SETUP: 'border-stone-300 bg-stone-100 text-stone-700',
-    NOT_TESTED: 'border-purple-700/25 bg-purple-50 text-purple-800',
+    ACTIVE: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-300',
+    LIMITED: 'border-amber-500/30 bg-amber-500/12 text-amber-300',
+    DEMO: 'border-sky-500/30 bg-sky-500/12 text-sky-300',
+    UNAVAILABLE: 'border-rose-500/30 bg-rose-500/12 text-rose-300',
+    NEEDS_SETUP: 'border-[#323846] bg-[#1D212B] text-[#9CA3AF]',
+    NOT_TESTED: 'border-violet-500/30 bg-violet-500/12 text-violet-300',
   };
 
   const labels: Record<ModelIntegrationStatus, string> = {
@@ -45,7 +45,7 @@ export function ModelStatusBadge({ status }: { status: ModelIntegrationStatus })
 
   return (
     <span
-      className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium tracking-wide border rounded ${styles[status]} whitespace-nowrap shrink-0`}
+      className={`inline-flex items-center px-2 py-0.5 text-[10px] font-mono font-medium tracking-wide border rounded-md ${styles[status]} whitespace-nowrap shrink-0`}
     >
       {labels[status]}
     </span>
@@ -54,10 +54,10 @@ export function ModelStatusBadge({ status }: { status: ModelIntegrationStatus })
 
 export function MomentLabel({ category }: { category: MomentCategory }) {
   const map: Record<MomentCategory, { label: string; tone: string }> = {
-    lucu: { label: 'Lucu', tone: 'text-amber-700' },
-    emosional: { label: 'Emosional', tone: 'text-rose-700' },
-    mengejutkan: { label: 'Mengejutkan', tone: 'text-[#D94826]' },
-    informatif: { label: 'Informatif', tone: 'text-emerald-700' },
+    lucu: { label: 'Lucu', tone: 'text-amber-300' },
+    emosional: { label: 'Emosional', tone: 'text-rose-300' },
+    mengejutkan: { label: 'Mengejutkan', tone: 'text-[#F07154]' },
+    informatif: { label: 'Informatif', tone: 'text-emerald-300' },
   };
   const item = map[category] || map.informatif;
   return <span className={`font-semibold ${item.tone}`}>{item.label}</span>;

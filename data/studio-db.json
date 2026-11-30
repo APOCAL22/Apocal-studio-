@@ -15,7 +15,7 @@
         "edukasi"
       ],
       "imageUrl": "/src/assets/images/ref_character_maya_1796001770100.jpg",
-      "createdAt": "2026-11-30T02:12:36.951Z"
+      "createdAt": "2026-11-30T09:48:10.473Z"
     },
     {
       "id": "ref_kopi_jakarta",
@@ -32,7 +32,7 @@
         "pagi"
       ],
       "imageUrl": "/src/assets/images/preset_coffee_jakarta_1796001770380.jpg",
-      "createdAt": "2026-11-30T02:12:36.951Z"
+      "createdAt": "2026-11-30T09:48:10.473Z"
     },
     {
       "id": "ref_produk_serum",
@@ -49,12 +49,14 @@
         "iklan"
       ],
       "imageUrl": "/src/assets/images/ref_product_skincare_1796001770034.jpg",
-      "createdAt": "2026-11-30T02:12:36.951Z"
+      "createdAt": "2026-11-30T09:48:10.473Z"
     }
   ],
   "projects": [],
   "jobs": [],
   "downloads": [],
+  "photoGallery": [],
+  "creditTransactions": [],
   "costGuard": {
     "allowPaidModels": false,
     "dailyFreeCallsLimit": 120,
@@ -62,8 +64,5 @@
     "maxUploadMb": 150,
     "lastResetDate": "2026-11-30",
     "geminiKeyConfigured": true
-  },
-  "photoGallery": [],
-  "creditTransactions": [],
-  "uploadedVideos": []
+  }
 }

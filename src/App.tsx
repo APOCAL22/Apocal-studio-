@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Scissors,
   Settings,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import type {
@@ -155,6 +156,9 @@ export default function App() {
       if (typeof window !== 'undefined') {
         pushedHistoryRef.current += 1;
         window.history.pushState({ route: next }, '', routeToHash(next));
+        if (curr.tab !== next.tab) {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }
       }
       return updated;
     });
@@ -366,6 +370,7 @@ export default function App() {
       });
       if (res.ok) {
         setLastSyncedSig(workspaceSig);
+        fetchBootstrap();
       }
     } catch {
       // Non-blocking save
@@ -448,10 +453,12 @@ export default function App() {
     setDownloads((prev) => [asset, ...prev.filter((d) => d.id !== asset.id)]);
   };
 
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const navItems: Array<{ id: StudioTab; label: string; shortLabel: string; icon: typeof ImageIcon }> = [
     { id: 'photo', label: 'Foto Studio', shortLabel: 'Foto', icon: ImageIcon },
     { id: 'video', label: 'Video Studio', shortLabel: 'Video', icon: Clapperboard },
-    { id: 'clips', label: 'Klip Video', shortLabel: 'Klip Video', icon: Scissors },
+    { id: 'clips', label: 'Klip Video', shortLabel: 'Klip', icon: Scissors },
     { id: 'projects', label: 'Proyek Saya', shortLabel: 'Proyek', icon: FolderOpen },
   ];
 
@@ -467,9 +474,9 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-[#F7F7F5] text-[#141413] flex items-center justify-center p-4">
-        <div className="p-6 rounded-2xl bg-white border border-[#E5E5E0] text-sm text-[#5C5C57]">
-          Memeriksa sesi keamanan APOCAL STUDIO...
+      <div className="min-h-screen bg-[#0C0D10] text-[#F3F4F6] flex items-center justify-center p-4">
+        <div className="px-5 py-4 rounded-xl bg-[#14161B] text-sm text-[#9CA3AF]">
+          Memeriksa sesi studio...
         </div>
       </div>
     );
@@ -494,222 +501,355 @@ export default function App() {
   const prevRoute = navStack.length > 1 ? navStack[navStack.length - 2] : ROOT_ROUTE;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F7F5] text-[#141413]">
-      {/* Top Bar: Brand + 4 Primary Studios + Settings & Assistant */}
-      <header className="sticky top-0 z-30 h-[52px] md:h-16 bg-white/95 backdrop-blur-md border-b border-[#E5E5E0]">
-        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-4">
+    <div className="min-h-screen flex bg-[#0C0D10] text-[#F3F4F6]">
+      {/* Desktop Left Sidebar */}
+      <aside
+        aria-label="Navigasi Sidebar Desktop"
+        className="hidden md:flex md:w-56 lg:w-60 shrink-0 flex-col justify-between bg-[#0E1014] border-r border-[#1E222B] sticky top-0 h-screen p-4"
+      >
+        <div className="space-y-6">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               navigateTo(ROOT_ROUTE);
             }}
-            className="font-display text-base sm:text-lg font-bold tracking-tight text-[#141413] whitespace-nowrap shrink-0"
+            className="block px-2 py-1"
           >
-            APOCAL STUDIO
+            <span className="font-display text-base font-bold tracking-tight text-[#F3F4F6] block">
+              APOCAL STUDIO
+            </span>
           </a>
 
-          <nav aria-label="Navigasi Utama" className="hidden md:flex items-center gap-6">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() =>
-                  navigateTo({
-                    tab: item.id,
-                    videoSubTab: item.id === 'video' ? videoSubTab : 'storyboard',
-                    viralThumbnailOpen: false,
-                  })
-                }
-                className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 ${
-                  activeTab === item.id
-                    ? 'text-[#141413] border-[#D94826]'
-                    : 'text-[#5C5C57] border-transparent hover:text-[#141413]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          <nav aria-label="Menu Utama Studio" className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    navigateTo({
+                      tab: item.id,
+                      videoSubTab: item.id === 'video' ? videoSubTab : 'storyboard',
+                      viralThumbnailOpen: false,
+                    })
+                  }
+                  className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#181B22] text-[#F3F4F6]'
+                      : 'bg-transparent text-[#9CA3AF] hover:bg-[#14161B] hover:text-white'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#E55331]' : 'text-[#9CA3AF]'}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
           </nav>
+        </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+        <div className="space-y-1.5 pt-4 border-t border-[#1E222B]">
+          <p className="px-3 pb-1.5 text-[11px] text-[#9CA3AF] font-mono tabular-nums">
+            {costGuard.allowPaidModels ? 'Berbayar Aktif' : 'Mode Rp 0'} · {creditLedger.freeQuotaRemaining}/{creditLedger.freeQuotaLimit} req
+          </p>
+
+          <button
+            type="button"
+            onClick={() =>
+              navigateTo({ tab: 'settings', videoSubTab: 'storyboard', viralThumbnailOpen: false })
+            }
+            className={`w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium transition-colors ${
+              activeTab === 'settings'
+                ? 'bg-[#181B22] text-[#F3F4F6]'
+                : 'bg-transparent text-[#9CA3AF] hover:bg-[#14161B] hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4 shrink-0" />
+            <span>Pengaturan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAssistantOpen(true)}
+            className="w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#9CA3AF] hover:bg-[#14161B] hover:text-white transition-colors"
+          >
+            <Sparkles className="w-4 h-4 text-[#E55331] shrink-0" />
+            <span>Asisten AI</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Minimal Header (52px mobile / 52px desktop) */}
+        <header className="sticky top-0 z-30 h-[52px] bg-[#0C0D10]/95 backdrop-blur-md border-b border-[#1E222B]">
+          <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <a
+                href="#top"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateTo(ROOT_ROUTE);
+                }}
+                className="md:hidden font-display text-sm font-bold tracking-wider text-[#F3F4F6] whitespace-nowrap shrink-0"
+              >
+                APOCAL STUDIO
+              </a>
+
+              {showBackBar ? (
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  className="hidden md:inline-flex items-center gap-1.5 text-xs font-medium text-[#9CA3AF] hover:text-white transition-colors whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{getRouteLabel(prevRoute)}</span>
+                </button>
+              ) : (
+                <span className="hidden md:inline text-xs font-medium text-[#9CA3AF]">
+                  {getRouteLabel(currentRoute)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Menu Studio"
+                className="md:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] text-[#D1D5DB] hover:text-white rounded-xl transition-colors"
+              >
+                <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <line x1="5" y1="9" x2="19" y2="9" />
+                  <line x1="5" y1="15" x2="14" y2="15" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAssistantOpen(true)}
+                className="hidden md:inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-medium text-[#D1D5DB] hover:text-white hover:bg-[#14161B] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#E55331]" />
+                <span>Asisten AI</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace */}
+        <main id="top" className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 pb-24 md:pb-10 space-y-5">
+          {showBackBar && activeTab === 'settings' && (
+            <div className="md:hidden flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleBack}
+                className="inline-flex items-center gap-1.5 min-h-[40px] text-xs font-medium text-[#D1D5DB] hover:text-white"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Kembali</span>
+              </button>
+              <span className="text-xs text-[#9CA3AF] truncate">{getRouteLabel(currentRoute)}</span>
+            </div>
+          )}
+
+          {recoverableDraft && (
+            <div className="px-4 py-3 rounded-xl bg-[#14161B] flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-[#9CA3AF]">
+                <span className="font-medium text-[#F3F4F6]">Draf tersimpan</span>
+                <span className="ml-2">{new Date(recoverableDraft.savedAt).toLocaleTimeString('id-ID')}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRestoreDraft}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[38px] bg-[#E55331] text-white text-xs font-semibold rounded-lg hover:bg-[#CF4526]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Pulihkan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecoverableDraft(null)}
+                  className="px-2.5 min-h-[38px] text-xs text-[#9CA3AF] hover:text-white"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
+
+          {loadingBootstrap ? (
+            <div className="py-12 text-center text-sm text-[#9CA3AF]">
+              Memuat studio...
+            </div>
+          ) : (
+            <>
+              {activeTab === 'photo' && (
+                <PhotoStudioView
+                  references={references}
+                  photoGallery={photoGallery}
+                  costGuard={costGuard}
+                  creditLedger={creditLedger}
+                  prompt={prompt}
+                  onPromptChange={setPrompt}
+                  onAssetSaved={handleAssetSaved}
+                  onPhotoGalleryChange={setPhotoGallery}
+                  onRefreshBootstrap={fetchBootstrap}
+                  onNavigateTab={(tab) =>
+                    navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                  }
+                />
+              )}
+
+              {activeTab === 'video' && (
+                <VideoStudioView
+                  subTab={videoSubTab}
+                  onSubTabChange={(sub: VideoSubTab) =>
+                    navigateTo({ tab: 'video', videoSubTab: sub, viralThumbnailOpen: false })
+                  }
+                  references={references}
+                  downloads={downloads}
+                  costGuard={costGuard}
+                  creditLedger={creditLedger}
+                  prompt={prompt}
+                  onPromptChange={setPrompt}
+                  activePlan={activePlan}
+                  onPlanChange={setActivePlan}
+                  audioUrl={audioUrl}
+                  onAudioUrlChange={setAudioUrl}
+                  renderedVideoUrl={renderedVideoUrl}
+                  onRenderedVideoUrlChange={setRenderedVideoUrl}
+                  onSaveProject={handleSaveProject}
+                  onAssetSaved={handleAssetSaved}
+                  onRefreshBootstrap={fetchBootstrap}
+                  onNavigateTab={(tab) =>
+                    navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                  }
+                />
+              )}
+
+              {activeTab === 'clips' && (
+                <ViralClipStudioView
+                  costGuard={costGuard}
+                  creditLedger={creditLedger}
+                  references={references}
+                  existingVideoProjects={projects}
+                  videoInfo={videoInfo}
+                  onVideoInfoChange={setVideoInfo}
+                  analysis={viralAnalysis}
+                  onAnalysisChange={setViralAnalysis}
+                  showThumbStudio={viralThumbnailOpen}
+                  onShowThumbStudioChange={(open) =>
+                    navigateTo({ tab: 'clips', videoSubTab: 'storyboard', viralThumbnailOpen: open })
+                  }
+                  onAssetSaved={handleAssetSaved}
+                  onRefreshBootstrap={fetchBootstrap}
+                  onNavigateTab={(tab) =>
+                    navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                  }
+                />
+              )}
+
+              {activeTab === 'projects' && (
+                <ProjectsHubView
+                  references={references}
+                  projects={projects}
+                  photoGallery={photoGallery}
+                  jobs={jobs}
+                  downloads={downloads}
+                  activeScenes={activePlan?.scenes ?? []}
+                  onUseReferenceInVideoStudio={handleUseReferenceInVideoStudio}
+                  onUseReferenceInPhotoStudio={handleUseReferenceInPhotoStudio}
+                  onLoadProject={handleLoadProject}
+                  onOpenPhotoStudio={() =>
+                    navigateTo({ tab: 'photo', videoSubTab: 'storyboard', viralThumbnailOpen: false })
+                  }
+                  onRefreshBootstrap={fetchBootstrap}
+                />
+              )}
+
+              {activeTab === 'settings' && (
+                <SettingsCenterView
+                  costGuard={costGuard}
+                  creditLedger={creditLedger}
+                  modelCatalog={modelCatalog}
+                  recovery={recovery}
+                  envPasscodeConfigured={envPasscodeConfigured}
+                  onLogout={handleLogout}
+                  onRefreshBootstrap={fetchBootstrap}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Compact Menu Sheet */}
+      {mobileMenuOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Studio"
+          className="md:hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-full bg-[#14161B] border-t border-[#252932] rounded-t-3xl p-4 pb-8 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 bg-[#2F3542] rounded-full mx-auto mb-3" />
+            <div className="px-3 py-2 flex items-center justify-between text-xs text-[#9CA3AF]">
+              <span className="inline-flex items-center gap-1.5 text-[#F3F4F6] font-medium">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>{costGuard.allowPaidModels ? 'Mode Berbayar Aktif' : 'Mode Gratis Rp 0'}</span>
+              </span>
+              <span className="font-mono tabular-nums">
+                {creditLedger.freeQuotaRemaining}/{creditLedger.freeQuotaLimit} req
+              </span>
+            </div>
+
             <button
               type="button"
-              onClick={() =>
-                navigateTo({ tab: 'settings', videoSubTab: 'storyboard', viralThumbnailOpen: false })
-              }
-              aria-label="Pengaturan & AI Provider"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[38px] text-xs font-medium rounded-xl border transition-colors whitespace-nowrap ${
-                activeTab === 'settings'
-                  ? 'bg-[#141413] text-white border-[#141413]'
-                  : 'bg-white text-[#141413] border-[#E5E5E0] hover:border-[#141413]'
-              }`}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setAssistantOpen(true);
+              }}
+              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#1B1E26] text-[#F3F4F6] flex items-center gap-3 text-sm font-medium"
             >
-              <Settings className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Pengaturan</span>
+              <Sparkles className="w-4 h-4 text-[#E55331]" />
+              <span>Asisten Kreatif AI</span>
             </button>
+
             <button
               type="button"
-              onClick={() => setAssistantOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] bg-[#141413] hover:bg-[#2C2C29] text-white text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                navigateTo({ tab: 'settings', videoSubTab: 'storyboard', viralThumbnailOpen: false });
+              }}
+              className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#1B1E26] text-[#F3F4F6] flex items-center gap-3 text-sm font-medium"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#D94826]" />
-              <span>Asisten</span>
+              <Settings className="w-4 h-4 text-[#9CA3AF]" />
+              <span>Pengaturan &amp; AI Center</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full min-h-[44px] text-xs font-medium text-[#9CA3AF] pt-1"
+            >
+              Tutup
             </button>
           </div>
         </div>
-      </header>
-
-      {/* Main Workspace */}
-      <main id="top" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 pb-24 md:pb-10 space-y-4">
-        {showBackBar && (
-          <div className="flex items-center justify-between gap-3 py-1">
-            <button
-              type="button"
-              onClick={handleBack}
-              className="inline-flex items-center gap-2 px-3.5 min-h-[40px] bg-white border border-[#E5E5E0] hover:border-[#141413] text-xs font-semibold text-[#141413] rounded-xl transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Kembali ke {getRouteLabel(prevRoute)}</span>
-            </button>
-            <span className="text-xs font-medium text-[#5C5C57] truncate">
-              {getRouteLabel(currentRoute)}
-            </span>
-          </div>
-        )}
-
-        {recoverableDraft && (
-          <div className="p-3.5 rounded-2xl bg-white border border-[#D8D8D2] flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs">
-              <span className="font-semibold text-[#141413]">Draf Tersimpan Otomatis Ditemukan</span>
-              <span className="text-[#5C5C57] ml-2">
-                {new Date(recoverableDraft.savedAt).toLocaleTimeString('id-ID')}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleRestoreDraft}
-                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] bg-[#D94826] text-white text-xs font-semibold rounded-xl"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Pulihkan Draf</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRecoverableDraft(null)}
-                className="px-3 min-h-[38px] text-xs font-medium text-[#5C5C57] hover:text-[#141413]"
-              >
-                Abaikan
-              </button>
-            </div>
-          </div>
-        )}
-
-        {loadingBootstrap ? (
-          <div className="p-8 rounded-2xl bg-white border border-[#E5E5E0] text-center text-sm text-[#5C5C57]">
-            Memuat ruang kerja APOCAL STUDIO...
-          </div>
-        ) : (
-          <>
-            {activeTab === 'photo' && (
-              <PhotoStudioView
-                references={references}
-                photoGallery={photoGallery}
-                costGuard={costGuard}
-                creditLedger={creditLedger}
-                prompt={prompt}
-                onPromptChange={setPrompt}
-                onAssetSaved={handleAssetSaved}
-                onPhotoGalleryChange={setPhotoGallery}
-                onRefreshBootstrap={fetchBootstrap}
-                onNavigateTab={(tab) =>
-                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
-                }
-              />
-            )}
-
-            {activeTab === 'video' && (
-              <VideoStudioView
-                subTab={videoSubTab}
-                onSubTabChange={(sub: VideoSubTab) =>
-                  navigateTo({ tab: 'video', videoSubTab: sub, viralThumbnailOpen: false })
-                }
-                references={references}
-                downloads={downloads}
-                costGuard={costGuard}
-                creditLedger={creditLedger}
-                prompt={prompt}
-                onPromptChange={setPrompt}
-                activePlan={activePlan}
-                onPlanChange={setActivePlan}
-                audioUrl={audioUrl}
-                onAudioUrlChange={setAudioUrl}
-                renderedVideoUrl={renderedVideoUrl}
-                onRenderedVideoUrlChange={setRenderedVideoUrl}
-                onSaveProject={handleSaveProject}
-                onAssetSaved={handleAssetSaved}
-                onRefreshBootstrap={fetchBootstrap}
-                onNavigateTab={(tab) =>
-                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
-                }
-              />
-            )}
-
-            {activeTab === 'clips' && (
-              <ViralClipStudioView
-                costGuard={costGuard}
-                creditLedger={creditLedger}
-                references={references}
-                videoInfo={videoInfo}
-                onVideoInfoChange={setVideoInfo}
-                analysis={viralAnalysis}
-                onAnalysisChange={setViralAnalysis}
-                showThumbStudio={viralThumbnailOpen}
-                onShowThumbStudioChange={(open) =>
-                  navigateTo({ tab: 'clips', videoSubTab: 'storyboard', viralThumbnailOpen: open })
-                }
-                onAssetSaved={handleAssetSaved}
-                onRefreshBootstrap={fetchBootstrap}
-                onNavigateTab={(tab) =>
-                  navigateTo({ tab, videoSubTab: 'storyboard', viralThumbnailOpen: false })
-                }
-              />
-            )}
-
-            {activeTab === 'projects' && (
-              <ProjectsHubView
-                references={references}
-                projects={projects}
-                jobs={jobs}
-                downloads={downloads}
-                activeScenes={activePlan?.scenes ?? []}
-                onUseReferenceInVideoStudio={handleUseReferenceInVideoStudio}
-                onUseReferenceInPhotoStudio={handleUseReferenceInPhotoStudio}
-                onLoadProject={handleLoadProject}
-                onRefreshBootstrap={fetchBootstrap}
-              />
-            )}
-
-            {activeTab === 'settings' && (
-              <SettingsCenterView
-                costGuard={costGuard}
-                creditLedger={creditLedger}
-                modelCatalog={modelCatalog}
-                recovery={recovery}
-                envPasscodeConfigured={envPasscodeConfigured}
-                onLogout={handleLogout}
-                onRefreshBootstrap={fetchBootstrap}
-              />
-            )}
-          </>
-        )}
-      </main>
+      )}
 
       {/* Mobile Android 4 Primary Menus Bottom Bar (64px) */}
       <nav
         aria-label="Navigasi Bawah"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-white/95 backdrop-blur-md border-t border-[#E5E5E0] grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 pb-safe bg-[#0C0D10]/95 backdrop-blur-md border-t border-[#1E222B] grid grid-cols-4 items-center"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -726,11 +866,11 @@ export default function App() {
                 })
               }
               className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                active ? 'text-[#D94826]' : 'text-[#5C5C57]'
+                active ? 'text-[#E55331]' : 'text-[#9CA3AF]'
               }`}
             >
               <Icon className="w-5 h-5" />
-              <span className="truncate max-w-[76px]">{item.shortLabel}</span>
+              <span className="truncate max-w-[72px]">{item.shortLabel}</span>
             </button>
           );
         })}

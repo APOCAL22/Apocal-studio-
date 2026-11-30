@@ -10,6 +10,7 @@ import type {
   DownloadAsset,
   JobItem,
   PhotoGalleryItem,
+  ProviderAvailability,
   ReferenceItem,
   StudioTarget,
 } from '../src/shared/types.ts';
@@ -58,9 +59,26 @@ function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function hasEnvSecret(name: string): boolean {
+  const val = process.env[name]?.trim();
+  return Boolean(val && !val.startsWith('MY_'));
+}
+
 export function isGeminiKeyAvailable(): boolean {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+  return hasEnvSecret('GEMINI_API_KEY');
+}
+
+export function getServerProviderAvailability(): ProviderAvailability {
+  return {
+    gemini: isGeminiKeyAvailable(),
+    cloudflare: hasEnvSecret('CLOUDFLARE_ACCOUNT_ID') && hasEnvSecret('CLOUDFLARE_API_TOKEN'),
+    groq: hasEnvSecret('GROQ_API_KEY'),
+    openrouter: hasEnvSecret('OPENROUTER_API_KEY'),
+    cerebras: hasEnvSecret('CEREBRAS_API_KEY'),
+    fal: hasEnvSecret('FAL_KEY'),
+    bfl: hasEnvSecret('BFL_API_KEY'),
+    deepgram: hasEnvSecret('DEEPGRAM_API_KEY'),
+  };
 }
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
@@ -179,6 +197,7 @@ export function createInitialDb(): StudioDatabase {
       maxUploadMb: 150,
       lastResetDate: todayIsoDate(),
       geminiKeyConfigured: isGeminiKeyAvailable(),
+      providers: getServerProviderAvailability(),
     },
   };
 }
@@ -337,6 +356,7 @@ export class StudioStorage {
       mutated = true;
     }
     db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
+    db.costGuard.providers = getServerProviderAvailability();
     if (mutated) {
       this.saveDb(db);
     }
@@ -348,6 +368,7 @@ export class StudioStorage {
   saveDb(db: StudioDatabase): void {
     this.ensureDirectories();
     db.costGuard.geminiKeyConfigured = isGeminiKeyAvailable();
+    db.costGuard.providers = getServerProviderAvailability();
     if (!validateStudioDatabase(db)) {
       throw new Error('Gagal menyimpan database: struktur data tidak memenuhi skema yang valid.');
     }
@@ -363,7 +384,8 @@ export class StudioStorage {
       provider?: string;
       model?: string;
       unit?: CreditTransaction['unit'];
-    }
+    },
+    providerKeyConfigured?: boolean
   ): Promise<{
     allowed: boolean;
     reason: string;
@@ -372,7 +394,7 @@ export class StudioStorage {
   }> {
     return this.withLock(() => {
       const db = this.loadDb();
-      const decision = evaluateCostGuard(db.costGuard, isPaidCall);
+      const decision = evaluateCostGuard(db.costGuard, isPaidCall, providerKeyConfigured);
       if (!decision.allowed) {
         return {
           allowed: false,
@@ -504,9 +526,10 @@ export function saveDb(db: StudioDatabase): void {
 
 export function reserveQuotaSlot(
   isPaidCall: boolean,
-  meta?: Parameters<StudioStorage['reserveQuotaSlot']>[1]
+  meta?: Parameters<StudioStorage['reserveQuotaSlot']>[1],
+  providerKeyConfigured?: boolean
 ) {
-  return defaultStorage.reserveQuotaSlot(isPaidCall, meta);
+  return defaultStorage.reserveQuotaSlot(isPaidCall, meta, providerKeyConfigured);
 }
 
 export function settleQuotaSlot(transactionId: string | undefined, tokenCount?: number, note?: string) {
@@ -670,7 +693,13 @@ export function purgeUserMediaAndHistory(): void {
 }
 
 export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMatrixItem[] {
-  const keyOk = costGuard.geminiKeyConfigured;
+  const avail = costGuard.providers ?? getServerProviderAvailability();
+  const keyOk = avail.gemini;
+  const textFallbackOk = keyOk || avail.openrouter || avail.cerebras;
+  const sttOk = avail.groq || keyOk || (avail.deepgram && costGuard.allowPaidModels);
+  const freeImgOk = avail.cloudflare;
+  const paidImgOk = costGuard.allowPaidModels && (avail.fal || avail.bfl || keyOk);
+  const paidVideoOk = costGuard.allowPaidModels && avail.fal;
   const paidOk = keyOk && costGuard.allowPaidModels;
 
   return [
@@ -678,11 +707,15 @@ export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMa
       id: 'cap-director',
       name: 'Sutradara Kreatif, Storyboard, Peningkat Prompt & Revisi Cerdas',
       category: 'creative',
-      provider: 'Gemini 4 Hydrogen (Gratis)',
-      status: keyOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
-      note: keyOk
+      provider: keyOk
+        ? 'Gemini 4 Hydrogen (+ Cadangan Gratis OpenRouter/Cerebras)'
+        : textFallbackOk
+        ? 'OpenRouter / Cerebras Free (Rp 0)'
+        : 'Gemini 4 Hydrogen (Gratis)',
+      status: textFallbackOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      note: textFallbackOk
         ? 'Menghasilkan dan merevisi naskah, adegan, kontinuitas, dan saran ide nyata dari deskripsi.'
-        : 'Memerlukan GEMINI_API_KEY aktif di server.',
+        : 'Memerlukan GEMINI_API_KEY (atau OPENROUTER_API_KEY / CEREBRAS_API_KEY) aktif di server.',
     },
     {
       id: 'cap-tts',
@@ -696,13 +729,17 @@ export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMa
     },
     {
       id: 'cap-transcribe',
-      name: 'Pengenalan Ucapan & Transkrip Audio/Video',
+      name: 'Pengenalan Ucapan, Timestamp Subtitle & Diarization',
       category: 'viral',
-      provider: 'Gemini 3.5 Transcribe + Web Speech API',
-      status: keyOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
-      note: keyOk
-        ? 'Transkrip berkas audio/video di server serta dikte mikrofon langsung di browser.'
-        : 'Dikte mikrofon browser tersedia; transkrip berkas menunggu GEMINI_API_KEY.',
+      provider: avail.groq
+        ? 'Groq Whisper v3 Turbo (Rp 0) + Gemini 3.5 Transcribe'
+        : 'Gemini 3.5 Transcribe + Web Speech API',
+      status: sttOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      note: avail.groq
+        ? 'Groq Whisper Large v3 Turbo aktif (gratis harian 2.000 req) dengan timestamp .SRT presisi.'
+        : keyOk
+        ? 'Transkrip berkas audio/video via Gemini; tambahkan GROQ_API_KEY untuk timestamp lebih akurat.'
+        : 'Dikte mikrofon browser tersedia; tambahkan GROQ_API_KEY atau GEMINI_API_KEY.',
     },
     {
       id: 'cap-video-local',
@@ -716,7 +753,9 @@ export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMa
       id: 'cap-viral-clip',
       name: 'Pemahaman Video, Deteksi Momen & Ekspor Klip 9:16',
       category: 'viral',
-      provider: 'Gemini 4 Hydrogen + FFmpeg Server',
+      provider: avail.groq
+        ? 'Groq Whisper + Gemini 4 Hydrogen + FFmpeg Server'
+        : 'Gemini 4 Hydrogen + FFmpeg Server',
       status: keyOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
       note: keyOk
         ? 'Memotong klip vertikal 9:16, membakar subtitle SRT, dan mengestimasi peringkat potensi keterlibatan.'
@@ -731,6 +770,16 @@ export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMa
       note: 'Menyunting foto, crop rasio, teks thumbnail, dan ekspor PNG secara lokal tanpa biaya.',
     },
     {
+      id: 'cap-image-free',
+      name: 'Generator Gambar AI Gratis Harian (FLUX.1 Schnell)',
+      category: 'creative',
+      provider: 'Cloudflare Workers AI (Rp 0)',
+      status: freeImgOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      note: freeImgOk
+        ? 'Aktif gratis hingga 10.000 neurons/hari (tanpa kartu kredit).'
+        : 'Tambahkan CLOUDFLARE_ACCOUNT_ID & CLOUDFLARE_API_TOKEN untuk Text-to-Image Rp 0.',
+    },
+    {
       id: 'cap-demo-sample',
       name: 'Video Contoh Uji Coba Klip Viral',
       category: 'viral',
@@ -739,31 +788,23 @@ export function buildCapabilitiesMatrix(costGuard: CostGuardState): CapabilityMa
       note: 'Video MP4 sintetis untuk mencoba alur Klip Viral tanpa harus menyiapkan rekaman terlebih dahulu.',
     },
     {
-      id: 'cap-char-synth',
-      name: 'Konsistensi Karakter Generatif Multi-Pose Otomatis',
-      category: 'shared',
-      provider: 'Mode Lokal / Tanpa Generator Gambar Berbayar',
-      status: 'UNAVAILABLE',
-      note: 'Pada mode gratis, konsistensi karakter dilakukan dengan memakai ulang foto referensi pilihan Anda dan catatan arahan visual antar adegan.',
-    },
-    {
       id: 'cap-image-ai',
-      name: 'Generator Gambar AI Generatif',
+      name: 'Foto Studio Pro (FLUX.2 Pro, Kontext, Bria RMBG 2.0, AuraSR, Gemini Image)',
       category: 'creative',
-      provider: 'Gemini 3.1 Flash Lite Image (Berbayar)',
-      status: paidOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
-      note: paidOk
+      provider: avail.fal ? 'fal.ai Pro Gateway (Berbayar)' : 'Google Gemini Image / fal.ai (Berbayar)',
+      status: paidImgOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      note: paidImgOk
         ? 'Diaktifkan oleh persetujuan Anda di Cost Guard.'
-        : 'Terkunci oleh Cost Guard (memerlukan API berbayar). Gunakan foto sendiri atau Pustaka Referensi.',
+        : 'Terkunci oleh Cost Guard (Mode Rp 0). Aktifkan izin berbayar + FAL_KEY atau gunakan Cloudflare/Canvas Rp 0.',
     },
     {
       id: 'cap-omni-video',
-      name: 'Generator Video AI Generatif (Omni Flash)',
+      name: 'Generator Video AI Generatif (MiniMax Hailuo / Wan)',
       category: 'creative',
-      provider: 'Gemini Omni 1.2 Flash (Berbayar)',
-      status: paidOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
-      note: paidOk
-        ? 'Diaktifkan oleh persetujuan Anda di Cost Guard.'
+      provider: 'fal.ai Video (Berbayar)',
+      status: paidVideoOk ? 'WORKING' : 'NEEDS_CONFIGURATION',
+      note: paidVideoOk
+        ? 'Diaktifkan oleh persetujuan Anda di Cost Guard (tanpa auto-retry).'
         : 'Terkunci oleh Cost Guard. Gunakan Video Ken Burns FFmpeg gratis dari gambar Anda.',
     },
     {
